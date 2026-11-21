@@ -24,3 +24,6 @@ callgrind.out.*
 
 # macOS
 .DS_Store
+
+# personal reading material -- local only
+z_reading/
