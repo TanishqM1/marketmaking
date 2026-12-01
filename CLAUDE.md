@@ -17,7 +17,7 @@ A mock exchange plus a low-latency trading system in C++20 on Linux, built the w
 - **Skipped entirely:** FPGA and hardware timestamping. They aren't even TODOs.
 
 ## Machines
-- **Mac M4:** UTM Ubuntu 24.04 ARM64 VM. Correctness.
+- **Mac M4:** Lima VM `mm` (Ubuntu 24.04 ARM64, Apple Virtualization; `mm_linux/scripts/lima.yaml`). The repo is mounted at the same path. VS Code Remote-SSH host: `lima-mm`. Toolchain: `mm_linux/scripts/setup_ubuntu.sh`, which is reused on the PC. Correctness.
 - **Windows PC:** dual-booted into native x86-64 Linux, not WSL2. Performance.
 - One repo and one CMake build. Binaries are compiled per machine. Linux-only, with no native macOS or Windows builds.
 - VM latency numbers aren't meaningful. Compare relative changes only.
