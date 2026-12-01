@@ -1,0 +1,20 @@
+# Mac only: the dev VM. Ubuntu 24.04 ARM64 on Apple's Virtualization framework.
+#   create:  limactl start --name=mm scripts/lima.yaml
+#   use:     limactl start mm / limactl stop mm / limactl shell mm
+#   VS Code: Remote-SSH -> host "lima-mm"
+vmType: vz
+os: Linux
+arch: aarch64
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: aarch64
+cpus: 6
+memory: 8GiB
+disk: 30GiB
+mountType: virtiofs
+mounts:
+  - location: "/Users/tanishq/Desktop/prsnl/current_projects/marketmaking"
+    writable: true
+containerd:
+  system: false
+  user: false
