@@ -11,7 +11,7 @@
  *     +-- startup()        prepare memory (zero the packet buffer)
  *     +-- UDP_Receiver     socket() + bind()
  *     |
- *     +-- loop forever:    receive(buffer) -> span{ptr, len} -> (nothing yet)
+ *     +-- loop forever:    receive(buffer) -> span{ptr, len} -> process_packet()
  */
 #pragma once
 

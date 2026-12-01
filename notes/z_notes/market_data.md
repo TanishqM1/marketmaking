@@ -78,6 +78,34 @@ Book mapping: A/F → `add`, E/C → `execute`, X → `cancel`, D → `remove`, 
   best_ask` is always our bug or a dropped packet.
 - `find` returning null is normal (start of day, after a gap, already-erased order), not an error.
 
+### Q: what are R, S and H for? (the control messages)
+
+They describe the day and the symbols, not orders. Without them you can't tell which book a message belongs to, or whether you're allowed to quote.
+
+```
+R - Stock Directory (39)       once per symbol, before trading
+11  stock            8 (char)    "AAPL    "  -> locate 7 = AAPL
+21  round_lot_size   4           normal trading unit, usually 100
+
+S - System Event (12)          the day's phases, market-wide
+11  event_code       1   O msgs start, S system up, Q market OPEN,
+                         M market CLOSE, E system down, C msgs end
+
+H - Stock Trading Action (25)  one symbol's state
+11  stock            8 (char)
+19  trading_state    1   H halted, P paused, Q quotes only, T trading
+```
+
+| Msg | Firm does |
+|---|---|
+| R | builds `locate → symbol/book` at startup; every later msg carries only the locate |
+| S | quotes only between `Q` and `M` |
+| H | stops quoting that symbol at once on `H`/`P`; orders on a halted name get rejected, and the price can gap on reopen |
+
+**Example:** `R` locate 7 = AAPL, then `A` locate 7 ref 42 → goes into AAPL's book.
+
+**Gotcha:** enum values are the ASCII bytes (`Halted = 'H'`), so the decode is a plain cast. An unknown byte becomes an out-of-range enum value, so validate before trusting it.
+
 ### Why not cast a struct onto the buffer
 ITCH is packed and big-endian, so no struct matches the wire, and casting is misaligned → UB.
 Use `constexpr` offsets, `memcpy` into a local, then byteswap. A fixed-size `memcpy` is one load,

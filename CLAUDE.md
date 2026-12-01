@@ -1,6 +1,6 @@
 # marketmaking
 
-A mock exchange plus a low-latency trading system in C++20 on Linux, built the way a tier-1 HFT firm would build it. It's a learning project: the owner is an incoming SWE intern at a market maker.
+A mock exchange plus a low-latency trading system in C++23 on Linux, built the way a tier-1 HFT firm would build it. It's a learning project: the owner is an incoming SWE intern at a market maker.
 
 ## Layout
 - `mm_linux/`: the project. All new code goes here.
@@ -46,8 +46,7 @@ Anything that can't be done now gets an explicit `TODO` (in docs, or at the code
 GitHub issues are used only for this. Never write "closes #N"; the owner closes issues.
 
 ## Working with the owner
-- **Guidance only.** The owner writes all implementation code. You explain design options and tradeoffs and let them choose, ask before architectural decisions, review, and debug. Short concept snippets are fine.
-- **`/bypass <request>`:** write the code for that one request only.
+- **You write the code; the owner reviews it.** Before writing, explain the design options and tradeoffs and let them choose. Ask before architectural decisions, and highlight every design choice you made. Leave changes unstaged for review.
 - **Frame everything as a tier-1 HFT firm would:** what they build, measure and accept, and what they'd never ship. Be honest that specific firms' stacks aren't public.
 - **Explain terms:** the owner is new to C++, so gloss every keyword, stdlib name and acronym inline on first use.
 - **Answer style:** short and concise, with concrete examples. Never claim an unmeasured win; mark unverified claims ⚠️.

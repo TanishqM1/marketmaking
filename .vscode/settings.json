@@ -1,3 +1,8 @@
 {
-    "cmake.sourceDirectory": "/Users/tanishq/Desktop/prsnl/current_projects/marketmaking/old_m4"
+    "cmake.sourceDirectory": "${workspaceFolder}/mm_linux",
+    "cmake.buildDirectory": "${env:HOME}/build/mm-vscode",
+    "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+    "C_Cpp.default.compileCommands": "${env:HOME}/build/mm-vscode/compile_commands.json",
+    "C_Cpp.default.cppStandard": "c++23",
+    "C_Cpp.default.includePath": ["${workspaceFolder}/mm_linux"]
 }

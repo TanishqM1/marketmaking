@@ -11,11 +11,12 @@
  *   |         |                   |
  *   |      packet                 |
  *   |         v                   |
- *   +---- (not used yet) <--------+
+ *   +---- process_packet() <------+
  */
 #include "main/main.hpp"
 
 #include "input/input.hpp"
+#include "itch/itch.hpp"
 
 #include <exception>
 #include <iostream>
@@ -32,7 +33,8 @@ void startup(PacketBuffer& buffer)
 
 int main()
 {
-    // TODO: make separate processes later. one with kernel bypass, one with recvfrom.
+    // TODO: make separate processes later. one with kernel bypass, one with recvfrom. The kernel bypass will be the main logic
+    // and we need to implement **Multicast UDP**.
     static mm::PacketBuffer buffer;
 
     try
@@ -50,6 +52,9 @@ int main()
                 continue;
             }
             // do something with packet?
+            // TODO: count failed packets instead of ignoring them.
+            // TODO: remove [[maybe_unused]] once these are used.
+            [[maybe_unused]] bool parsed = mm::itch::process_packet(packet);
         }
     }
     catch (const std::exception& e)

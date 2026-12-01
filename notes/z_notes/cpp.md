@@ -183,6 +183,23 @@ raw decoder and skip the bounds check, no cross-TU collisions. `static` at file 
 
 Check: `nm -gU build/itch.o | c++filt`.
 
+### Q: what do constexpr, unlikely, noexcept, maybe_unused, byteswap do?
+Each is a promise or a hint to the **compiler**. None of them adds runtime work, except `byteswap`, which is a single instruction.
+
+| | what it does | in our code | firm angle |
+|---|---|---|---|
+| `constexpr` | value computed at **compile time**, baked into the instructions; no memory load | every `Offsets::order_ref = 11`; `read_be64(data, 11)` folds the 11 into the load | fixed protocol facts are `constexpr`, never runtime variables |
+| `[[unlikely]]` | **code layout**: the rare branch moves out of the hot path's way. Not a predictor hint; the check still runs | every bounds / length failure in `process_packet` | marks error paths in hot code. ⚠ win unmeasured here |
+| `noexcept` | promises the function **never throws**, so callers skip unwind bookkeeping. Throwing anyway → `std::terminate` (program dies) | `process_packet`, the decoders, `receive()` | hot path is all `noexcept`; errors come back as `bool`. Exceptions only at startup |
+| `[[maybe_unused]]` | silences the "unused variable" warning (an error under `-Werror`). **No runtime effect** | `header` / `fields` in each `case`, until the book TODOs use them | temporary. Delete it once the variable is used, or it hides a forgotten field |
+| `std::byteswap` (C++23) | reverses a value's bytes (big-endian wire → little-endian CPU). One instruction: `rev` on ARM, `bswap` on x86 | inside `read_be16/32/48/64`, after `memcpy` | `memcpy` + `byteswap`, never cast a struct onto the buffer. `static_assert(endian::native == little)` guards the assumption |
+
+**Example:** `read_be32` on wire bytes `00 12 D6 87` → `memcpy` gives `0x87D61200` on a little-endian CPU → `byteswap` → `0x0012D687` = 1234567.
+
+**Gotcha:** `[[maybe_unused]]` also lets the optimiser **delete** the unused decode. Release-build size and timings say nothing about real decode cost until the book consumes the fields.
+
+See also: `[[likely]]` / `[[unlikely]]` and `noexcept` below for the detail.
+
 ### `[[likely]]` / `[[unlikely]]`
 Tell the compiler which branch dominates so it **lays the code out** that way: the hot path becomes
 the fall-through (no taken jump) and the cold body moves to the end of the function, off the hot
