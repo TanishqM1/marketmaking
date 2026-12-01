@@ -43,7 +43,7 @@ A mock exchange plus a low-latency trading system in C++23 on Linux, built the w
 ## TODOs and issues
 Anything that can't be done now gets an explicit `TODO` (in docs, or at the code site, never stubbed code) **and** a GitHub issue. Hardware-dependent features are the usual case: zero-copy AF_XDP, DDIO/CAT, real NUMA, rdtsc. Issues carry the `todo` label; #32–#39 are the first batch.
 
-GitHub issues are used only for this. Never write "closes #N"; the owner closes issues.
+Known tech debt that is doable now but deferred on purpose also gets an issue, labelled `debt` (#40–#44), grouped so related work sits together. GitHub issues are used only for these two kinds. Never write "closes #N"; the owner closes issues.
 
 ## Working with the owner
 - **You write the code; the owner reviews it.** Before writing, explain the design options and tradeoffs and let them choose. Ask before architectural decisions, and highlight every design choice you made. Leave changes unstaged for review.
