@@ -8,7 +8,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 TARGET_USER=${SUDO_USER:-$USER}
-HUGEPAGES_2MB=${HUGEPAGES_2MB:-256}
+HUGEPAGES_1GB=${HUGEPAGES_1GB:-2}
 
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
@@ -22,7 +22,6 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
     python3 python3-venv python3-pip
 
 cat > /etc/sysctl.d/90-mm.conf <<EOF
-vm.nr_hugepages = ${HUGEPAGES_2MB}
 kernel.perf_event_paranoid = 1
 kernel.kptr_restrict = 0
 net.core.rmem_max = 33554432
@@ -34,11 +33,16 @@ cat > /etc/security/limits.d/90-mm.conf <<EOF
 ${TARGET_USER} - memlock unlimited
 EOF
 
+cat > /etc/default/grub.d/90-mm.cfg <<EOF
+GRUB_CMDLINE_LINUX_DEFAULT="\$GRUB_CMDLINE_LINUX_DEFAULT hugepagesz=1G hugepages=${HUGEPAGES_1GB}"
+EOF
+update-grub > /dev/null 2>&1
+
 echo
 echo "g++      $(g++-14 --version | head -1)"
 echo "clang++  $(clang++ --version | head -1)"
 echo "cmake    $(cmake --version | head -1)"
 echo "perf     $(perf --version 2>&1 | head -1)"
 echo "kernel   $(uname -r)"
-grep -E "HugePages_Total|Hugepagesize" /proc/meminfo
-echo "memlock limit applies on next login"
+echo "1G pages now: $(cat /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages) (want ${HUGEPAGES_1GB} after reboot)"
+echo "memlock limit applies on next login; 1G hugepages apply after reboot"

@@ -1,6 +1,6 @@
 /*
- * main: entry point. Runs startup(), opens the input socket, then spins on
- * receive() forever. A startup failure (e.g. the port is already taken) is
+ * main: entry point. Runs startup(), maps the hugepage region, opens the input
+ * socket, then spins on receive() forever. A startup failure (e.g. the port is already taken) is
  * reported and the process exits before the loop; inside the loop nothing throws.
  *
  *   startup ok? --no--> print error, exit 1
@@ -17,17 +17,20 @@
 
 #include "input/input.hpp"
 #include "itch/itch.hpp"
+#include "memory/memory.hpp"
 
 #include <exception>
 #include <iostream>
 
 namespace mm
 {
-void startup(PacketBuffer& buffer)
+void startup()
 {
-    // TODO: replace with the ring buffer once it exists.
-    // warmup for memory pages (getting them in the TLB).
-    buffer.fill(std::byte{0});
+    // these two functions are in their OWN function because we are not concerned
+    // with the destructor running for them. we are not holding any reference
+    // when these functions end so their effect on memory is already done.
+    memory::lock_all_memory(); // lock memory (no page faults!)
+    memory::prefault_stack<STACK_PREFAULT_SIZE>(); // map addresses in the TLB
 }
 } // namespace mm
 
@@ -35,12 +38,32 @@ int main()
 {
     // TODO: make separate processes later. one with kernel bypass, one with recvfrom. The kernel bypass will be the main logic
     // and we need to implement **Multicast UDP**.
-    static mm::PacketBuffer buffer;
-
     try
     {
         // pre-allocate buffer (warmup), bind socket
-        mm::startup(buffer);
+        mm::startup();
+        // create hugepages array. must be IN the main loop as we hold a REFERENCE to it,
+        // and cannot let the DESTRUCTOR be called.
+        mm::memory::HugePageRegion hugepages{mm::HOT_REGION_SIZE};
+//============================================================================================================
+        // TODO(#40): replace this single packet buffer with the ring buffer.
+        //
+        // PLACEHOLDER. we don't have a ring buffer yet, so ONE 2048-byte slot stands in for it:
+        //   buffer = the first 2048 bytes of the hugepage (a view, nothing is allocated or copied).
+        //   recvfrom writes each packet into it, process_packet reads it in place, and the
+        //   next packet OVERWRITES it. fine for now: one packet in flight, fully parsed before the next.
+        //
+        //   today:   hugepage [ slot | ........................ rest of 1 GB ........ ]
+        //                       ^ every packet, every time
+        //
+        //   ring:    hugepage [ slot 0 | slot 1 | slot 2 | ... | slot N-1 | ... rest ... ]
+        //                       ^ read            ^ write   (both advance and wrap)
+        //
+        // the ring = N of these 2048-byte slots + read/write indices, carved from the SAME hugepage.
+        // needed once packets must be held or queued: AF_XDP (the NIC fills slots ahead of us),
+        // A/B arbitration (#41 holds packets across a gap), or handing packets to another core.
+        mm::PacketBuffer buffer = hugepages.bytes().first<mm::PACKET_BUFFER_SIZE>();
+//============================================================================================================
         mm::input::UDP_Receiver input{mm::INPUT_PORT};
 
         while (true)

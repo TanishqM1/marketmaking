@@ -235,6 +235,32 @@ Firms: hot path returns a status and **counts** bad packets, stops quoting that 
 exceptions only at startup, where a bad config *should* throw. Ours is the crude version — #13
 replaces exit-1 with count + stop quoting.
 
+### Q: WHEN to use templates (vs a regular function)?
+Use one when a value or type is **known at compile time** and knowing it makes the code safer or
+faster. A template isn't fast by itself: it hands the compiler facts, and the compiler turns facts
+into cheaper code. Function is *generated* at compile time, still *runs* at runtime.
+
+| Use a template when… | Example (ours) | Gain |
+|---|---|---|
+| the language needs a compile-time size | `prefault_stack<BYTES>`: stack arrays need a constant size | it compiles at all (a runtime size is a non-standard VLA / `alloca`) |
+| a size/constant feeds hot math | `SpscRing<T, N>`, N a power of 2 | `i & (N-1)` = 1 instr, vs `i % size` = load + `udiv` (⚠️ ~7–12+ cycles) |
+| the choice is fixed per binary | `run_loop<Transport>` vs `virtual receive()` | direct call → **inlines**; virtual = vtable load + indirect call, no inlining |
+| a flag picks a code path | `update_book<Side>` + `if constexpr` | branch removed entirely |
+| same code for many types | `read_be<T>` vs `read_be16/32/64` | no copy-paste; **same speed** |
+| types must not mix | `StrongInt<PriceTag>`, `<QtyTag>` | swapped args won't compile; **same speed** |
+
+**Don't** use one when the value is only known at runtime (config file, user input): `HugePageRegion`
+takes `size` normally because `mmap` accepts a runtime size and `HOT_REGION_SIZE` will come from config.
+
+**Cost:** slower compiles, one copy per type/size used (code bloat → i-cache), ugly errors, body
+must live in the header.
+
+**Firms:** HFT C++ uses templates heavily to move decisions off the hot path: no virtual calls,
+constant sizes, no runtime branches on things fixed at startup. Specific firms' code isn't public.
+
+**Gotcha:** the speed win is only real if the value would otherwise be read at runtime. Measure
+(e.g. `%` vs `&` in the ring benchmark, #40) before claiming it.
+
 ---
 
 ## Inlining
