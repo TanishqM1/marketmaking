@@ -8,6 +8,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 
+# kCacheLine (platform/platform.hpp) defaults to 128 on aarch64, 64 otherwise. Override per machine.
+set(MM_CACHE_LINE "" CACHE STRING "override kCacheLine in bytes (e.g. 64)")
+if(MM_CACHE_LINE)
+    add_compile_definitions(MM_CACHE_LINE=${MM_CACHE_LINE})
+endif()
+
 add_library(input input/input.cpp)
 target_include_directories(input PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -17,8 +23,11 @@ target_include_directories(itch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_library(memory memory/memory.cpp)
 target_include_directories(memory PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_library(ring ring/ring.cpp)
+target_include_directories(ring PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
 add_executable(mm main/main.cpp)
-target_link_libraries(mm PRIVATE input itch memory)
+target_link_libraries(mm PRIVATE input itch memory ring)
 target_link_options(mm PRIVATE -Wl,-z,now)
 
 enable_testing()
@@ -32,3 +41,7 @@ gtest_discover_tests(itch_test)
 add_executable(memory_test tests/memory_test.cpp)
 target_link_libraries(memory_test PRIVATE memory GTest::gtest_main)
 gtest_discover_tests(memory_test)
+
+add_executable(ring_test tests/ring_test.cpp)
+target_link_libraries(ring_test PRIVATE ring GTest::gtest_main)
+gtest_discover_tests(ring_test)

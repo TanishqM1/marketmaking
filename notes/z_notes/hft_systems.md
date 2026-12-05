@@ -275,3 +275,34 @@ which is why the map gets all the layout attention (entry size, alignment, prefe
 cancel and to recognise our own fills), a log ring (could be MBs — size it deliberately), sequence /
 session state, position / PnL, strategy state, risk limits, an SBE TX buffer, and a TCP accumulation
 buffer (order entry is a stream).
+
+### Q: the core layout diagram (single strategy, one hot core end to end)
+One pinned, spinning core runs the whole tick-to-trade path to completion. Every other core does side
+work and talks to core 1 only through SPSC rings or atomics. Decided 2026-12-04.
+
+```
+                         ┌──────────────────────── core 1 (hot, pinned, spinning) ────────────────────────┐
+fake NIC (core 5) ──SPSC─▶ read frame → parse ITCH → update book → strategy → pre-trade risk → send order │
+                         └──────────┬──────────────────────────────┬──────────────────────────▲─────────┘
+                                    │ SPSC                         │ SPSC                     │ atomic swap
+                                    ▼                              ▼                          │
+                          core 2: logging/telemetry        core 3: PnL / post-trade     core 4: parameters
+```
+
+| Arrow | Carries | Why this shape |
+|---|---|---|
+| fake NIC → core 1 (SPSC, #40) | packet frames | stands in for the NIC; with AF_XDP, core 1 reads the real NIC ring the same way |
+| core 1 → core 2 (SPSC) | log / telemetry records | its own ring, so a slow logger only fills its own ring |
+| core 1 → core 3 (SPSC) | **copies** of fills, acks | core 1 keeps live positions (risk needs them *now*); core 3 does PnL, reconciliation |
+| core 4 → core 1 (atomic swap) | pointer to a full parameter set | write the whole new set into a preallocated slot, then publish one pointer (release / acquire), so there are no torn reads |
+
+Core 0 = OS + interrupts. Kill switch = one atomic bool core 1 checks every loop.
+
+**Firms:** one hot thread from packet to order is the textbook low-latency shape: no cross-core
+hand-off mid-path, and the whole path stays in one core's caches. **The producer never waits on a
+consumer.** One SPSC per consumer, not a shared SPMC, so nothing slow can stall core 1.
+> ⚠️ specific firms' layouts aren't public
+
+**Gotcha:** "own core" = own **thread**, **pinned** (affinity, #44) + **isolated** (#35, PC only). The VM
+can pin but not truly isolate. Multi-strategy fan-out is out of scope (options: broadcast SPMC, SPSC per
+strategy, seqlock-shared book, per-core feed handler, several strategies on core 1).

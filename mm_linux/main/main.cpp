@@ -18,6 +18,7 @@
 #include "input/input.hpp"
 #include "itch/itch.hpp"
 #include "memory/memory.hpp"
+#include "ring/ring.hpp"
 
 #include <exception>
 #include <iostream>
@@ -64,6 +65,11 @@ int main()
         // A/B arbitration (#41 holds packets across a gap), or handing packets to another core.
         mm::PacketBuffer buffer = hugepages.bytes().first<mm::PACKET_BUFFER_SIZE>();
 //============================================================================================================
+        // the ring's descriptors + frames, laid out right after the placeholder buffer in the hugepage.
+        // TODO(#40): producer thread + read/write logic; then the loop reads from the ring and buffer goes away.
+        // TODO: remove [[maybe_unused]] once the loop uses the ring.
+        [[maybe_unused]] mm::ring::PacketRing ring{hugepages.bytes().subspan(mm::PACKET_BUFFER_SIZE), mm::RING_SLOTS,
+                                                   mm::FRAME_SIZE};
         mm::input::UDP_Receiver input{mm::INPUT_PORT};
 
         while (true)

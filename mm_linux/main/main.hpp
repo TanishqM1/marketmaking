@@ -10,6 +10,7 @@
  *     |
  *     +-- startup()        mlockall + prefault the stack
  *     +-- HugePageRegion   1 GB hugepage, prefaulted; packet buffer carved from it
+ *     +-- PacketRing       descriptors + frames laid out in the hugepage (not used yet)
  *     +-- UDP_Receiver     socket() + bind()
  *     |
  *     +-- loop forever:    receive(buffer) -> span{ptr, len} -> process_packet()
@@ -31,6 +32,12 @@ inline constexpr std::size_t   HOT_REGION_SIZE     = std::size_t{1} << 30;
 // bytes of the main thread's stack prefaulted at startup (4 MB), so the hot loop's calls never page-fault.
 // TODO(#44): move to the config file.
 inline constexpr std::size_t   STACK_PREFAULT_SIZE = 4 * 1024 * 1024;
+// how many packets can wait in the ring at once (power of two). not bytes: bytes = slots x (16 + FRAME_SIZE).
+// TODO(#44): move to the config file.
+inline constexpr std::size_t   RING_SLOTS          = 4096;
+// bytes per ring frame (one packet each): above a 1472 B UDP payload / ~1518 B Ethernet frame, AF_XDP-sized.
+// TODO(#44): move to the config file.
+inline constexpr std::size_t   FRAME_SIZE          = 2048;
 
 // basic packet buffer (for now). contigous view into the locked hugepage region, no kernel bypass, or anything like that.
 using PacketBuffer = std::span<std::byte, PACKET_BUFFER_SIZE>;
