@@ -8,7 +8,7 @@
  *
  *   main()
  *     |
- *     +-- startup()        mlockall + prefault the stack
+ *     +-- startup()        pin to HOT_CORE + mlockall + prefault the stack
  *     +-- HugePageRegion   1 GB hugepage, prefaulted; packet buffer carved from it
  *     +-- PacketRing       descriptors + frames laid out in the hugepage (not used yet)
  *     +-- UDP_Receiver     socket() + bind()
@@ -38,6 +38,9 @@ inline constexpr std::size_t   RING_SLOTS          = 4096;
 // bytes per ring frame (one packet each): above a 1472 B UDP payload / ~1518 B Ethernet frame, AF_XDP-sized.
 // TODO(#44): move to the config file.
 inline constexpr std::size_t   FRAME_SIZE          = 2048;
+// core the main thread (the hot path: receive -> parse -> ...) is pinned to. core 0 is left to the OS.
+// TODO(#44): move to the config file.
+inline constexpr unsigned      HOT_CORE            = 1;
 
 // basic packet buffer (for now). contigous view into the locked hugepage region, no kernel bypass, or anything like that.
 using PacketBuffer = std::span<std::byte, PACKET_BUFFER_SIZE>;

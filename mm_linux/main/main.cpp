@@ -18,6 +18,7 @@
 #include "input/input.hpp"
 #include "itch/itch.hpp"
 #include "memory/memory.hpp"
+#include "platform/thread.hpp"
 #include "ring/ring.hpp"
 
 #include <exception>
@@ -30,6 +31,7 @@ void startup()
     // these two functions are in their OWN function because we are not concerned
     // with the destructor running for them. we are not holding any reference
     // when these functions end so their effect on memory is already done.
+    platform::pin_current_thread(HOT_CORE); // pin first: everything below (and the hugepage) is touched from the hot core
     memory::lock_all_memory(); // lock memory (no page faults!)
     memory::prefault_stack<STACK_PREFAULT_SIZE>(); // map addresses in the TLB
 }
