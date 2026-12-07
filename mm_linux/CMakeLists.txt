@@ -48,7 +48,7 @@ target_link_libraries(memory_test PRIVATE memory GTest::gtest_main)
 gtest_discover_tests(memory_test)
 
 add_executable(ring_test tests/ring_test.cpp)
-target_link_libraries(ring_test PRIVATE ring GTest::gtest_main)
+target_link_libraries(ring_test PRIVATE ring Threads::Threads GTest::gtest_main)
 gtest_discover_tests(ring_test)
 
 add_executable(platform_test tests/platform_test.cpp)

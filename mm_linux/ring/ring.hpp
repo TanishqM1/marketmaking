@@ -28,8 +28,23 @@
  *                                                  ^tail       ^head (next write)
  *                                3 ready (4,5,6), 5 free
  *
- * This step only lays the ring out. Advancing head/tail (with release/acquire)
- * and the producer thread come next: TODO(#40).
+ * Moving packets through it:
+ *
+ *   writer (tests now; fake NIC / AF_XDP later)     reader (hot thread, core 1)
+ *     f = spsc_writer_frame()   {} if full            p = spsc_reader_peek()    {} if empty
+ *     write packet into f                             process_packet(p)         (in place)
+ *     spsc_writer_commit(len)   head++ (release)      spsc_reader_release()     tail++ (release)
+ *
+ * The release store on head makes the frame bytes + length visible to the reader
+ * before it sees the new head (it loads head with acquire). The release store on
+ * tail tells the writer the reader is done with that frame. No locks.
+ *
+ * Each side keeps a private copy of the OTHER side's index (m_cached_tail,
+ * m_cached_head) and only re-reads the shared one when the ring looks full / empty,
+ * so it doesn't pull the other core's cache line on every packet.
+ *
+ * Nothing writes the ring at runtime yet: the writer thread (fake NIC, then AF_XDP)
+ * comes with the input I/O work, TODO(#40).
  */
 #pragma once
 
@@ -50,6 +65,24 @@ struct Descriptor
 
 static_assert(sizeof(Descriptor) == 16, "8 descriptors per 128 B cache line");
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "head/tail must not hide a lock");
+
+// some info on how std::atomic is working here. because we rely on two variables (head and tail) to make decisions on how we
+// are going to process things, and use memory, it needs to be atomic.
+
+// naturally, the compiler may keep old versions of variables in memory, reorder reads/writes as it sees fit, and delete writes that it deems unnessecary.
+// alongside this, a cpu core has a small 'store buffer'
+// (writes waiting to reach the cache). on ARM it can drain out of order: another core may see head move before the packet bytes land.
+
+// std::atomic: each access is one indivisible instruction, never cached in a register or deleted, and follows the order given.
+//   .load(order) = atomic read, .store(value, order) = atomic write.
+//   relaxed  only this access is atomic, nothing around it is ordered       ARM: ldr / str
+//   release  (store) nothing before it can move after it                    ARM: stlr
+//   acquire  (load)  nothing after it can move before it                    ARM: ldar
+//   x86: all three are a plain mov (the hardware already orders them), so they only stop the compiler.
+
+// pairing: writer head.store(release) -> reader head.load(acquire). if the reader sees the new head, it sees the bytes + length too.
+// tail is the same in reverse: reader's release = "done with the frame", writer's acquire sees that before reusing it.
+// each side loads its OWN index relaxed: it's the only writer, so it always sees its latest value.
 
 class PacketRing
 {
@@ -74,11 +107,84 @@ class PacketRing
     [[nodiscard]] const Descriptor& descriptor(std::size_t slot) const noexcept { return m_descriptors[slot]; }
 
     // getters for head and tail.
-    // TODO(#40): add the functions that interact with the ring and update head/tail: the producer's
-    // try_push (fill frame + descriptor, then head.store(release)) and the consumer's peek/release
-    // (head.load(acquire), read, then tail.store(release)). nothing advances head/tail until then.
     [[nodiscard]] const std::atomic<std::uint64_t>& head() const noexcept { return m_head; }
     [[nodiscard]] const std::atomic<std::uint64_t>& tail() const noexcept { return m_tail; }
+
+
+    // WRITER CODE
+
+    // returning the <ptr, length> of the available frame.
+    [[nodiscard]] std::span<std::byte> spsc_writer_frame() noexcept
+    {
+
+        // get the current head index
+        std::uint64_t head = m_head.load(std::memory_order_relaxed);
+        // if it's full, then load the most updated tail and check again
+        // if it's STILL fill, then return, we cannot write so we drop packets!
+        if (head - m_cached_tail == m_slot_count)
+        {
+            m_cached_tail = m_tail.load(std::memory_order_acquire);
+            if (head - m_cached_tail == m_slot_count)
+            {
+                return {};
+            }
+        }
+        // otherwise return the descriptor ptr and size.
+        return {m_descriptors[slot(head)].frame, m_frame_size};
+    }
+
+    void spsc_writer_commit(std::size_t length) noexcept
+    {
+        std::uint64_t head = m_head.load(std::memory_order_relaxed);
+        m_descriptors[slot(head)].length = length;
+        m_head.store(head + 1, std::memory_order_release);
+    }
+
+    // READER code
+
+    // std::span return type is <ptr, byte> accessed by .data() and .size(). (std::byte is JUST the type).
+
+    // [[nodiscard]] -> value must be used. "noexcept" -> function WONT throw exception. 
+    // this is mostly for clean code & documentation
+    [[nodiscard]] std::span<const std::byte> spsc_reader_peek() noexcept
+    {
+        // retrieve the index that the tail is at. (not slot #!)
+        // std::memory_order_relaxed provides weak atomicity (THIS operation only is atomic).
+        // .load() is a member function of std::atomic, that allows us to read the variable we initialized with std::atomic.
+        std::uint64_t tail = m_tail.load(std::memory_order_relaxed);
+        if (tail == m_cached_head)
+        {
+            // if the tail catches up to our cached head, then we need to fetch the NEW head.
+            // std::memory_order_acquire GUARANTEES when we have the memory address to the NEW head, that NO
+            // memory reads or writes can be made to it.
+            m_cached_head = m_head.load(std::memory_order_acquire);
+            // now if it's STILL the same, then we return; there is no new data.
+            if (tail == m_cached_head)
+            {
+                return {};
+            }
+        }
+        // grab the next Descriptor. (<frame ptr, packet length>).
+        const Descriptor& descriptor = m_descriptors[slot(tail)];
+        // return the pointer & length.
+        return {descriptor.frame, descriptor.length};
+    }
+
+    // the way the flow works is:
+    // - peek() retrieves the next available packet.
+    // - we have a process_packet (in the main function) that actually reads it, and everything else needed.
+    // - finally, this function "spsc_reader_release" will RELEASE the lock, and ADVANCE the tail.
+    // it's essentially to free the tail, and advance it +=1.
+
+    // .store - apart of std::atomic, for atomic stores
+    // .load() - apart of std::atomic, for atomic writes. we add 1 to the current value we read
+
+    // std::memory_order_release is simple, just states that all work BEFORE this store (the locks that we have) MUST 
+    // be FINISHED, before this line can run.
+    void spsc_reader_release() noexcept
+    {
+        m_tail.store(m_tail.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    }
 
   private:
   // creating the head and tail pointers, on their OWN cache line.
@@ -92,8 +198,12 @@ class PacketRing
 
   // because we are going to compare (tail == head) to check if there are packets or not to read, so we MUST make FRESH reads each time!
   // if also ensures we don't read OLD data in the packet buffer ever.
+
+    // these are the indicies for the tail and head.
     alignas(kCacheLine) std::atomic<std::uint64_t> m_head{0};
+    std::uint64_t m_cached_tail{0};
     alignas(kCacheLine) std::atomic<std::uint64_t> m_tail{0};
+    std::uint64_t m_cached_head{0};
 
     // ptr to the START of the descriptors
     alignas(kCacheLine) Descriptor* m_descriptors{nullptr};

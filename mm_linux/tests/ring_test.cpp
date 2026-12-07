@@ -7,13 +7,17 @@
  *   slot(index)         ->  index & (N - 1)
  *   head / tail         ->  start at 0, on different cache lines
  *   bad N / frame size / alignment / size  ->  invalid_argument
+ *   write / peek / release  ->  empty, full, bytes + length round-trip, wraparound
+ *   two threads, 1M packets ->  every sequence number arrives once, in order (run under TSan too)
  */
 #include "ring/ring.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
+#include <thread>
 
 using namespace mm;
 using namespace mm::ring;
@@ -139,4 +143,126 @@ TEST(PacketRing, MemoryTooSmallThrows)
 {
     std::span<std::byte> small{g_memory, PacketRing::bytes_required(SLOTS, FRAME) - 1};
     EXPECT_THROW(PacketRing(small, SLOTS, FRAME), std::invalid_argument);
+}
+
+namespace
+{
+// writes `value` into the next free frame and publishes it. false if the ring is full.
+bool push(PacketRing& ring, std::uint64_t value)
+{
+    std::span<std::byte> frame = ring.spsc_writer_frame();
+    if (frame.empty())
+    {
+        return false;
+    }
+    std::memcpy(frame.data(), &value, sizeof(value));
+    ring.spsc_writer_commit(sizeof(value));
+    return true;
+}
+
+// reads the oldest packet as a uint64_t and releases it. false if the ring is empty.
+bool pop(PacketRing& ring, std::uint64_t& value)
+{
+    std::span<const std::byte> packet = ring.spsc_reader_peek();
+    if (packet.empty())
+    {
+        return false;
+    }
+    EXPECT_EQ(packet.size(), sizeof(value));
+    std::memcpy(&value, packet.data(), sizeof(value));
+    ring.spsc_reader_release();
+    return true;
+}
+} // namespace
+
+TEST(PacketRing, StartsEmpty)
+{
+    PacketRing ring{g_memory, SLOTS, FRAME};
+    EXPECT_TRUE(ring.spsc_reader_peek().empty());
+    EXPECT_EQ(ring.spsc_writer_frame().size(), FRAME);
+}
+
+TEST(PacketRing, FullAfterNPushes)
+{
+    PacketRing ring{g_memory, SLOTS, FRAME};
+    for (std::uint64_t i = 0; i < SLOTS; ++i)
+    {
+        EXPECT_TRUE(push(ring, i));
+    }
+    EXPECT_TRUE(ring.spsc_writer_frame().empty());
+    EXPECT_EQ(ring.head().load() - ring.tail().load(), SLOTS);
+
+    std::uint64_t value = 0;
+    ASSERT_TRUE(pop(ring, value));
+    EXPECT_EQ(value, 0u);
+    EXPECT_FALSE(ring.spsc_writer_frame().empty());
+}
+
+TEST(PacketRing, PeekSeesFrameAndLength)
+{
+    PacketRing           ring{g_memory, SLOTS, FRAME};
+    std::span<std::byte> frame = ring.spsc_writer_frame();
+    frame[0]                   = std::byte{0x11};
+    frame[99]                  = std::byte{0x22};
+    ring.spsc_writer_commit(100);
+
+    std::span<const std::byte> packet = ring.spsc_reader_peek();
+    ASSERT_EQ(packet.size(), 100u);
+    EXPECT_EQ(packet.data(), ring.descriptor(0).frame);
+    EXPECT_EQ(packet[0], std::byte{0x11});
+    EXPECT_EQ(packet[99], std::byte{0x22});
+
+    EXPECT_EQ(ring.spsc_reader_peek().data(), packet.data());
+    ring.spsc_reader_release();
+    EXPECT_TRUE(ring.spsc_reader_peek().empty());
+}
+
+TEST(PacketRing, WrapsAroundInOrder)
+{
+    PacketRing    ring{g_memory, SLOTS, FRAME};
+    std::uint64_t next_push = 0;
+    std::uint64_t next_pop  = 0;
+    while (next_pop < 3 * SLOTS)
+    {
+        while (next_push < 3 * SLOTS && push(ring, next_push))
+        {
+            ++next_push;
+        }
+        std::uint64_t value = 0;
+        for (int i = 0; i < 3 && pop(ring, value); ++i)
+        {
+            EXPECT_EQ(value, next_pop);
+            ++next_pop;
+        }
+    }
+    EXPECT_TRUE(ring.spsc_reader_peek().empty());
+    EXPECT_EQ(ring.head().load(), 3 * SLOTS);
+}
+
+TEST(PacketRing, TwoThreadsInOrderNoGaps)
+{
+    constexpr std::uint64_t PACKETS = 1'000'000;
+    PacketRing              ring{g_memory, SLOTS, FRAME};
+
+    std::thread writer{[&ring] {
+        for (std::uint64_t i = 0; i < PACKETS; ++i)
+        {
+            while (!push(ring, i))
+            {
+            }
+        }
+    }};
+
+    std::uint64_t expected = 0;
+    std::uint64_t value    = 0;
+    while (expected < PACKETS)
+    {
+        if (pop(ring, value))
+        {
+            EXPECT_EQ(value, expected);
+            expected = value + 1;
+        }
+    }
+    writer.join();
+    EXPECT_TRUE(ring.spsc_reader_peek().empty());
 }
