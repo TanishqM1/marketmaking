@@ -8,7 +8,8 @@
  *   shares / price >= 2^31  ->  insert fails (doesn't fit the 31-bit field)
  *   strided refs            ->  Fibonacci hash still spreads them over many homes
  *   1M random ops           ->  matches std::unordered_map at every step
- *   bad capacity / alignment / size  ->  invalid_argument
+ *   erase(nullptr) / erase(empty slot)  ->  no-op (count unchanged)
+ *   bad capacity (not 2^n, < 1 cache line, overflow) / alignment / size  ->  invalid_argument
  */
 #include "book/order_map.hpp"
 #include "platform/platform.hpp"
@@ -150,6 +151,20 @@ TEST(OrderMap, BackwardShiftSkipsEntriesHomedAfterTheHole)
     EXPECT_EQ(map.size(), 2u);
 }
 
+TEST(OrderMap, EraseNullOrEmptySlotIsNoOp)
+{
+    OrderMap map{g_memory, 16};
+    ASSERT_TRUE(map.insert({.ref = 5, .shares = 1, .price = 1, .side = Side::Buy}));
+
+    map.erase(map.find(99));
+    map.erase(nullptr);
+    std::size_t empty_slot = (map.get_home_slot(5) + 1) & 15;
+    map.erase(slot_at(empty_slot));
+
+    EXPECT_EQ(map.size(), 1u);
+    EXPECT_NE(map.find(5), nullptr);
+}
+
 TEST(OrderMap, FullAtCapacityMinusOne)
 {
     OrderMap map{g_memory, 8};
@@ -267,6 +282,9 @@ TEST(OrderMap, BadCapacityThrows)
     EXPECT_THROW(OrderMap(g_memory, 0), std::invalid_argument);
     EXPECT_THROW(OrderMap(g_memory, 1), std::invalid_argument);
     EXPECT_THROW(OrderMap(g_memory, 6), std::invalid_argument);
+    EXPECT_THROW(OrderMap(g_memory, kCacheLine / sizeof(OrderEntry) / 2), std::invalid_argument);
+    EXPECT_THROW((void)OrderMap::bytes_required(std::size_t{1} << 62), std::invalid_argument);
+    EXPECT_EQ(OrderMap::bytes_required(kCacheLine / sizeof(OrderEntry)), kCacheLine);
 }
 
 TEST(OrderMap, MisalignedMemoryThrows)

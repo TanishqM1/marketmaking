@@ -6,7 +6,7 @@
  *        +-- size == 0 or not a multiple of 1 GB ..... throw invalid_argument
  *        +-- mmap(MAP_HUGETLB | MAP_HUGE_1GB | MAP_POPULATE)
  *        |       no reserved pages left .............. throw system_error
- *        +-- write one byte per page (explicit prefault)
+ *        +-- MAP_POPULATE faults every page in now, so nothing is touched by hand
  *
  *   HugepageAllocator(memory): a bump allocator over a span (the hugepage), startup only.
  *        memory not on a cache line, or not whole lines ... throw invalid_argument
@@ -73,15 +73,6 @@ HugePageRegion::HugePageRegion(std::size_t size)
     // "m_" is naming convention for member variables.
     m_data = static_cast<std::byte*>(address);
     m_size = size;
-
-    // volatile keyword tells compiler to NOT discard this code, and that it must run. sometimes it optimizes it out 
-    // if the compiler deems it not needed.
-    volatile std::byte* pages = m_data;
-    // touch each page at least once (prefaulting)
-    for (std::size_t offset = 0; offset < m_size; offset += ONE_GB)
-    {
-        pages[offset] = std::byte{0};
-    }
 }
 
 // destructor, when the object is out of scope, this will be called.

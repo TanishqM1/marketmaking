@@ -4,7 +4,7 @@
  *   traded locate     ->  its own OrderMap, with the configured capacity
  *   untraded locate   ->  nullptr
  *   maps are separate ->  an order in one stock's map isn't in another's
- *   the vector        ->  capacity() == size() after startup (reserved once, never grows)
+ *   the OrderMaps     ->  live inside the allocator's region (the hugepage in mm), one per stock
  *   duplicate locate / bad capacity  ->  invalid_argument;  out of room  ->  length_error
  */
 #include "book/market.hpp"
@@ -64,13 +64,22 @@ TEST(Market, MapsAreSeparate)
     EXPECT_EQ((*market.order_map(12)).find(1), nullptr);
 }
 
-TEST(Market, VectorNeverGrows)
+TEST(Market, MapsLiveInTheRegion)
 {
     memory::HugepageAllocator allocator{g_memory};
     Market                    market{allocator, STOCKS};
 
-    EXPECT_EQ(market.order_maps().size(), STOCKS.size());
-    EXPECT_EQ(market.order_maps().capacity(), STOCKS.size());
+    std::span<const OrderMap> maps  = market.order_maps();
+    const std::byte*          begin = g_memory;
+    const std::byte*          end   = g_memory + sizeof(g_memory);
+    ASSERT_EQ(maps.size(), STOCKS.size());
+    for (const OrderMap& map : maps)
+    {
+        const std::byte* at = reinterpret_cast<const std::byte*>(&map);
+        EXPECT_GE(at, begin);
+        EXPECT_LT(at, end);
+    }
+    EXPECT_EQ(market.order_map(9), &maps[1]);
 }
 
 TEST(Market, DuplicateLocateThrows)
@@ -85,6 +94,13 @@ TEST(Market, BadCapacityThrows)
     memory::HugepageAllocator            allocator{g_memory};
     constexpr std::array<StockConfig, 1> bad{{{.locate = 7, .order_capacity = 1000}}};
     EXPECT_THROW(Market(allocator, bad), std::invalid_argument);
+}
+
+TEST(Market, CapacityUnderOneCacheLineThrows)
+{
+    memory::HugepageAllocator            allocator{g_memory};
+    constexpr std::array<StockConfig, 1> tiny{{{.locate = 7, .order_capacity = 2}}};
+    EXPECT_THROW(Market(allocator, tiny), std::invalid_argument);
 }
 
 TEST(Market, OutOfRoomThrows)

@@ -78,8 +78,8 @@ struct NewOrder
 class OrderMap
 {
   public:
-    // helper to check how many bytes we need.
-    [[nodiscard]] static std::size_t bytes_required(std::size_t capacity) noexcept;
+    // helper to check how many bytes we need. throws if the capacity isn't usable (startup only).
+    [[nodiscard]] static std::size_t bytes_required(std::size_t capacity);
 
     // constructor that returns <start ptr, capacity> of a new ordermap.
     OrderMap(std::span<std::byte> memory, std::size_t capacity);
@@ -87,10 +87,6 @@ class OrderMap
     // ensure copy semantics are disabled. (makes sure we cannot have a second reference. the whole out-of-scope deletion edge case).
     OrderMap(const OrderMap&)            = delete;
     OrderMap& operator=(const OrderMap&) = delete;
-
-    // enabling move semantics. need it to compile
-    OrderMap(OrderMap&&)                 = default;
-    OrderMap& operator=(OrderMap&&)      = default;
 
     // getter for capacity, current size
     [[nodiscard]] std::size_t capacity() const noexcept { return m_capacity; }
@@ -151,9 +147,14 @@ class OrderMap
         return nullptr;
     }
 
-    // to remove an order, we 
+    // to remove an order, we take the pointer find() returned (no second probe), empty its slot,
+    // then backward-shift later entries into the hole. a nullptr (order not in the map) does nothing.
     void erase(OrderEntry* entry) noexcept
     {
+        if (entry == nullptr || !(*entry).occupied) [[unlikely]]
+        {
+            return;
+        }
         std::size_t hole  = static_cast<std::size_t>(entry - m_entry_map);
         std::size_t index = (hole + 1) & m_mask;
         while (m_entry_map[index].occupied)
@@ -162,7 +163,7 @@ class OrderMap
             if (((index - entry_home) & m_mask) >= ((index - hole) & m_mask))
             {
                 m_entry_map[hole] = m_entry_map[index];
-                hole            = index;
+                hole              = index;
             }
             index = (index + 1) & m_mask;
         }
@@ -174,7 +175,7 @@ class OrderMap
     OrderEntry* m_entry_map{nullptr}; // array that is from the hugepage, this is what holds all the orders. (ordermap.m_entry_map)
     std::size_t m_capacity{0}; // total # of slots (power of 2)
     std::size_t m_mask{0}; // equal to {capacity-1}, used for wrapping to appropriate index.
-    unsigned    m_shift{0}; // used in the hash to normalize slot # from 16 bits to only 4 bits.
+    unsigned    m_shift{0}; // used in the hash: 64 - log2(capacity). keeps the top log2(capacity) bits of the 64-bit product (16 bits for 2^16 slots).
     std::size_t m_count{0}; // # of orders that are currently stored in the map.
 };
 } // namespace mm::book
