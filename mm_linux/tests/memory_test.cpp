@@ -4,16 +4,20 @@
  *   region{1 GB}              ->  size, 1 GB alignment, zeroed, writable
  *   bad sizes                 ->  invalid_argument
  *   more pages than reserved  ->  system_error (the "reserve them" hint)
+ *   HugepageAllocator         ->  pieces back to back; not whole cache lines / misaligned region -> invalid_argument;
+ *                                out of room -> length_error
  *
  * Needs one free 1 GB page (setup reserves two: one for mm, one for tests).
  * The lock test is skipped under AddressSanitizer: ASan reserves terabytes of
  * shadow memory that mlockall would try to lock.
  */
 #include "memory/memory.hpp"
+#include "platform/platform.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 
@@ -59,6 +63,48 @@ TEST(HugePageRegion, SizeNotPageMultipleThrows)
 TEST(HugePageRegion, MorePagesThanReservedThrows)
 {
     EXPECT_THROW(HugePageRegion(64 * ONE_GB), std::system_error);
+}
+
+namespace
+{
+alignas(mm::kCacheLine) std::byte g_plain[4096];
+} // namespace
+
+TEST(HugepageAllocator, PiecesAreBackToBack)
+{
+    HugepageAllocator    allocator{g_plain};
+    std::span<std::byte> a = allocator.allocate_memory(mm::kCacheLine);
+    std::span<std::byte> b = allocator.allocate_memory(3 * mm::kCacheLine);
+    std::span<std::byte> c = allocator.allocate_memory(mm::kCacheLine);
+
+    EXPECT_EQ(a.data(), g_plain);
+    EXPECT_EQ(b.data(), a.data() + a.size());
+    EXPECT_EQ(c.data(), b.data() + b.size());
+    EXPECT_EQ(b.size(), 3 * mm::kCacheLine);
+    EXPECT_EQ(allocator.remaining(), sizeof(g_plain) - 5 * mm::kCacheLine);
+}
+
+TEST(HugepageAllocator, NotWholeCacheLinesThrows)
+{
+    HugepageAllocator allocator{g_plain};
+    EXPECT_THROW((void)allocator.allocate_memory(1), std::invalid_argument);
+    EXPECT_THROW((void)allocator.allocate_memory(mm::kCacheLine + 8), std::invalid_argument);
+    EXPECT_EQ(allocator.remaining(), sizeof(g_plain));
+}
+
+TEST(HugepageAllocator, MisalignedRegionThrows)
+{
+    EXPECT_THROW(HugepageAllocator(std::span<std::byte>{g_plain}.subspan(8)), std::invalid_argument);
+    EXPECT_THROW(HugepageAllocator(std::span<std::byte>{g_plain}.first(sizeof(g_plain) - 8)), std::invalid_argument);
+}
+
+TEST(HugepageAllocator, OutOfRoomThrows)
+{
+    HugepageAllocator allocator{g_plain};
+    EXPECT_THROW((void)allocator.allocate_memory(sizeof(g_plain) + mm::kCacheLine), std::length_error);
+    EXPECT_EQ(allocator.allocate_memory(sizeof(g_plain)).size(), sizeof(g_plain));
+    EXPECT_EQ(allocator.remaining(), 0u);
+    EXPECT_THROW((void)allocator.allocate_memory(mm::kCacheLine), std::length_error);
 }
 
 #if !defined(MM_ASAN)

@@ -8,15 +8,21 @@
  *
  *   main()
  *     |
- *     +-- startup()        pin to HOT_CORE + mlockall + prefault the stack
- *     +-- HugePageRegion   1 GB hugepage, prefaulted; packet buffer carved from it
- *     +-- PacketRing       N slots [length | packet] laid out in the hugepage (not used yet)
- *     +-- UDP_Receiver     socket() + bind()
+ *     +-- startup()          pin to HOT_CORE + mlockall + prefault the stack
+ *     +-- HugePageRegion     1 GB hugepage, prefaulted
+ *     +-- HugepageAllocator  hands out cache-aligned pieces of it, in order:
+ *     |     packet buffer, PacketRing, Market
+ *     +-- PacketRing         N slots [length | packet] laid out in the hugepage (not used yet)
+ *     +-- Market             locate -> per-stock OrderMap, from STOCKS (not used yet)
+ *     +-- UDP_Receiver       socket() + bind()
  *     |
- *     +-- loop forever:    receive(buffer) -> span{ptr, len} -> process_packet()
+ *     +-- loop forever:      receive(buffer) -> span{ptr, len} -> process_packet()
  */
 #pragma once
 
+#include "book/market.hpp"
+
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -41,6 +47,14 @@ inline constexpr std::size_t   SLOT_SIZE           = 2048;
 // core the main thread (the hot path: receive -> parse -> ...) is pinned to. core 0 is left to the OS.
 // TODO(#44): move to the config file.
 inline constexpr unsigned      HOT_CORE            = 1;
+// stocks we trade (placeholder: 2 stocks + 1 ETF): locate + order map capacity (power of two, full at capacity - 1).
+// TODO(#44): move to the config file.
+// TODO(#46): get each locate from the ITCH R (stock directory) messages at startup instead of hardcoding it.
+inline constexpr std::array<book::StockConfig, 3> STOCKS{{
+    {.locate = 1, .order_capacity = std::size_t{1} << 16},
+    {.locate = 2, .order_capacity = std::size_t{1} << 16},
+    {.locate = 3, .order_capacity = std::size_t{1} << 18},
+}};
 
 // basic packet buffer (for now). contigous view into the locked hugepage region, no kernel bypass, or anything like that.
 using PacketBuffer = std::span<std::byte, PACKET_BUFFER_SIZE>;

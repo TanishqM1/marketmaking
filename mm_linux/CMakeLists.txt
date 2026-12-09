@@ -23,6 +23,10 @@ target_include_directories(itch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_library(memory memory/memory.cpp)
 target_include_directories(memory PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_library(book book/order_map.cpp book/market.cpp)
+target_include_directories(book PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(book PUBLIC memory)
+
 add_library(ring ring/ring.cpp)
 target_include_directories(ring PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -32,7 +36,7 @@ target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(platform PUBLIC Threads::Threads)
 
 add_executable(mm main/main.cpp)
-target_link_libraries(mm PRIVATE input itch memory ring platform)
+target_link_libraries(mm PRIVATE book input itch memory ring platform)
 target_link_options(mm PRIVATE -Wl,-z,now)
 
 enable_testing()
@@ -54,3 +58,11 @@ gtest_discover_tests(ring_test)
 add_executable(platform_test tests/platform_test.cpp)
 target_link_libraries(platform_test PRIVATE platform GTest::gtest_main)
 gtest_discover_tests(platform_test)
+
+add_executable(order_map_test tests/order_map_test.cpp)
+target_link_libraries(order_map_test PRIVATE book GTest::gtest_main)
+gtest_discover_tests(order_map_test)
+
+add_executable(market_test tests/market_test.cpp)
+target_link_libraries(market_test PRIVATE book GTest::gtest_main)
+gtest_discover_tests(market_test)

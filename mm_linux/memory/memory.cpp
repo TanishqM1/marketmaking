@@ -8,15 +8,29 @@
  *        |       no reserved pages left .............. throw system_error
  *        +-- write one byte per page (explicit prefault)
  *
+ *   HugepageAllocator(memory): a bump allocator over a span (the hugepage), startup only.
+ *        memory not on a cache line, or not whole lines ... throw invalid_argument
+ *        allocate_memory(bytes)  hand out the next `bytes`, move the start past them
+ *                                bytes not whole cache lines .... throw invalid_argument
+ *                                bytes > what's left ............ throw length_error
+ *
+ *        [ buffer | ring | locate table | map 0 | map 1 | ...free... ]
+ *          each piece is one allocate_memory() call, in that order. every piece is whole
+ *          cache lines, so each one starts on a line and there are no gaps between them.
+ *
  *   lock_all_memory():  mlockall(MCL_CURRENT | MCL_FUTURE)
  *        MCL_CURRENT  lock + fault in everything mapped now
  *        MCL_FUTURE   lock + populate every later mapping as it is created
  */
 #include "memory/memory.hpp"
 
+#include "platform/platform.hpp"
+
 #include <cerrno>
+#include <cstdint>
 #include <linux/mman.h>
 #include <stdexcept>
+#include <string>
 #include <sys/mman.h>
 #include <system_error>
 
@@ -84,6 +98,36 @@ HugePageRegion::~HugePageRegion()
 std::span<std::byte> HugePageRegion::bytes() noexcept
 {
     return {m_data, m_size};
+}
+
+// constructor, initialize with m_free with start of memory reference.
+HugepageAllocator::HugepageAllocator(std::span<std::byte> memory) : m_free{memory}
+{
+    // if start of the data is not aligned, or the amount of data is not a perfect cache aligned amount, throw error.
+    if (reinterpret_cast<std::uintptr_t>(memory.data()) % kCacheLine != 0 || memory.size() % kCacheLine != 0)
+    {
+        throw std::invalid_argument("allocator memory must start on a cache line and be whole cache lines");
+    }
+}
+
+std::span<std::byte> HugepageAllocator::allocate_memory(std::size_t bytes)
+{
+    // if requested amount is not cache-line alignable.
+    if (bytes % kCacheLine != 0)
+    {
+        throw std::invalid_argument("allocate_memory: " + std::to_string(bytes) + " bytes is not a whole number of " +
+                                    std::to_string(kCacheLine) + "-byte cache lines");
+    }
+    // if too much is requested.
+    if (bytes > m_free.size())
+    {
+        throw std::length_error("hugepage region out of room: asked for " + std::to_string(bytes) + " bytes, " +
+                                std::to_string(m_free.size()) + " left");
+    }
+    // get the required # of bytes (Reference), subtraact it from m_free, then return the span of those bytes
+    std::span<std::byte> piece = m_free.first(bytes);
+    m_free                     = m_free.subspan(bytes);
+    return piece;
 }
 
 // mlockall is the syscall that tells kernel to avoid swapping memory out of RAM. this is memory locking.

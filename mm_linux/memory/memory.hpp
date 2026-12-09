@@ -41,6 +41,24 @@ class HugePageRegion
     std::byte*  m_data{nullptr};
     std::size_t m_size{0};
 };
+
+class HugepageAllocator
+{
+  public:
+  // initialize class with the whole region it hands out from (<ptr to start, size>, e.g. the 1GB hugepage)
+    explicit HugepageAllocator(std::span<std::byte> memory);
+
+    // allocate_memory assigns memory (returns <ptr to start of the new piece (cache-aligned), length of that piece (= bytes)>)
+    // bytes must be a whole number of cache lines (a multiple of kCacheLine).
+    // remaining() returns the bytes left in the hugepages region.
+    [[nodiscard]] std::span<std::byte> allocate_memory(std::size_t bytes);
+    [[nodiscard]] std::size_t          remaining() const noexcept { return m_free.size(); }
+
+  private:
+  // m_free is <ptr to start of free data, total remaining free data>.
+    std::span<std::byte> m_free;
+};
+
 // memory locking on startup
 void lock_all_memory();
 

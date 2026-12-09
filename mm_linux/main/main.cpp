@@ -15,6 +15,7 @@
  */
 #include "main/main.hpp"
 
+#include "book/market.hpp"
 #include "input/input.hpp"
 #include "itch/itch.hpp"
 #include "memory/memory.hpp"
@@ -48,6 +49,7 @@ int main()
         // create hugepages array. must be IN the main loop as we hold a REFERENCE to it,
         // and cannot let the DESTRUCTOR be called.
         mm::memory::HugePageRegion hugepages{mm::HOT_REGION_SIZE};
+        mm::memory::HugepageAllocator allocator{hugepages.bytes()};
 //============================================================================================================
         // TODO(#40): replace this single packet buffer with the ring buffer.
         //
@@ -65,14 +67,17 @@ int main()
         // the ring = N of these 2048-byte slots + read/write indices, carved from the SAME hugepage.
         // needed once packets must be held or queued: AF_XDP (the NIC fills slots ahead of us),
         // A/B arbitration (#41 holds packets across a gap), or handing packets to another core.
-        mm::PacketBuffer buffer = hugepages.bytes().first<mm::PACKET_BUFFER_SIZE>();
+        mm::PacketBuffer buffer = allocator.allocate_memory(mm::PACKET_BUFFER_SIZE).first<mm::PACKET_BUFFER_SIZE>();
 //============================================================================================================
         // the ring's slots, laid out right after the placeholder buffer in the hugepage.
         // TODO(#40): once a writer thread fills the ring (fake NIC / AF_XDP), the loop becomes
         // spsc_reader_peek() -> process_packet() -> spsc_reader_release() and buffer goes away.
         // TODO: remove [[maybe_unused]] once the loop uses the ring.
-        [[maybe_unused]] mm::ring::PacketRing ring{hugepages.bytes().subspan(mm::PACKET_BUFFER_SIZE), mm::RING_SLOTS,
-                                                   mm::SLOT_SIZE};
+        [[maybe_unused]] mm::ring::PacketRing ring{
+            allocator.allocate_memory(mm::ring::PacketRing::bytes_required(mm::RING_SLOTS, mm::SLOT_SIZE)), mm::RING_SLOTS,
+            mm::SLOT_SIZE};
+        // TODO: remove [[maybe_unused]] once the book uses the market.
+        [[maybe_unused]] mm::book::Market market{allocator, mm::STOCKS};
         mm::input::UDP_Receiver input{mm::INPUT_PORT};
 
         while (true)
