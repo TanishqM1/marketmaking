@@ -41,7 +41,7 @@ std::vector<std::uint64_t> refs_with_home(const OrderMap& map, std::size_t targe
     std::vector<std::uint64_t> refs;
     for (std::uint64_t ref = start; refs.size() < count; ++ref)
     {
-        if (map.home(ref) == target)
+        if (map.get_home_slot(ref) == target)
         {
             refs.push_back(ref);
         }
@@ -59,7 +59,7 @@ TEST(OrderMap, EntryIs16Bytes)
 TEST(OrderMap, InsertFindRoundTrip)
 {
     OrderMap map{g_memory, 16};
-    ASSERT_TRUE(map.insert(42, 300, 1'752'300, Side::Sell));
+    ASSERT_TRUE(map.insert({.ref = 42, .shares = 300, .price = 1'752'300, .side = Side::Sell}));
 
     OrderEntry* entry = map.find(42);
     ASSERT_NE(entry, nullptr);
@@ -75,7 +75,7 @@ TEST(OrderMap, RefZeroWorks)
 {
     OrderMap map{g_memory, 16};
     EXPECT_EQ(map.find(0), nullptr);
-    ASSERT_TRUE(map.insert(0, 10, 100, Side::Buy));
+    ASSERT_TRUE(map.insert({.ref = 0, .shares = 10, .price = 100, .side = Side::Buy}));
     ASSERT_NE(map.find(0), nullptr);
     EXPECT_EQ((*map.find(0)).remaining, 10u);
 }
@@ -83,15 +83,15 @@ TEST(OrderMap, RefZeroWorks)
 TEST(OrderMap, MissingRefIsNull)
 {
     OrderMap map{g_memory, 16};
-    ASSERT_TRUE(map.insert(1, 10, 100, Side::Buy));
+    ASSERT_TRUE(map.insert({.ref = 1, .shares = 10, .price = 100, .side = Side::Buy}));
     EXPECT_EQ(map.find(2), nullptr);
 }
 
 TEST(OrderMap, DuplicateRefRejected)
 {
     OrderMap map{g_memory, 16};
-    ASSERT_TRUE(map.insert(7, 10, 100, Side::Buy));
-    EXPECT_FALSE(map.insert(7, 99, 999, Side::Sell));
+    ASSERT_TRUE(map.insert({.ref = 7, .shares = 10, .price = 100, .side = Side::Buy}));
+    EXPECT_FALSE(map.insert({.ref = 7, .shares = 99, .price = 999, .side = Side::Sell}));
     EXPECT_EQ((*map.find(7)).remaining, 10u);
     EXPECT_EQ(map.size(), 1u);
 }
@@ -102,7 +102,7 @@ TEST(OrderMap, SameHomeProbesForward)
     std::vector<std::uint64_t> refs = refs_with_home(map, 5, 3);
     for (std::uint64_t ref : refs)
     {
-        ASSERT_TRUE(map.insert(ref, 1, 1, Side::Buy));
+        ASSERT_TRUE(map.insert({.ref = ref, .shares = 1, .price = 1, .side = Side::Buy}));
     }
     EXPECT_EQ(map.find(refs[0]), slot_at(5));
     EXPECT_EQ(map.find(refs[1]), slot_at(6));
@@ -115,7 +115,7 @@ TEST(OrderMap, WrapsPastLastSlot)
     std::vector<std::uint64_t> refs = refs_with_home(map, 7, 3);
     for (std::uint64_t ref : refs)
     {
-        ASSERT_TRUE(map.insert(ref, 1, 1, Side::Buy));
+        ASSERT_TRUE(map.insert({.ref = ref, .shares = 1, .price = 1, .side = Side::Buy}));
     }
     EXPECT_EQ(map.find(refs[0]), slot_at(7));
     EXPECT_EQ(map.find(refs[1]), slot_at(0));
@@ -135,9 +135,9 @@ TEST(OrderMap, BackwardShiftSkipsEntriesHomedAfterTheHole)
     std::uint64_t b = refs_with_home(map, 4, 1)[0];
     std::uint64_t c = refs_with_home(map, 3, 1, a + 1)[0];
 
-    ASSERT_TRUE(map.insert(a, 1, 1, Side::Buy));
-    ASSERT_TRUE(map.insert(b, 2, 2, Side::Buy));
-    ASSERT_TRUE(map.insert(c, 3, 3, Side::Buy));
+    ASSERT_TRUE(map.insert({.ref = a, .shares = 1, .price = 1, .side = Side::Buy}));
+    ASSERT_TRUE(map.insert({.ref = b, .shares = 2, .price = 2, .side = Side::Buy}));
+    ASSERT_TRUE(map.insert({.ref = c, .shares = 3, .price = 3, .side = Side::Buy}));
     ASSERT_EQ(map.find(a), slot_at(3));
     ASSERT_EQ(map.find(b), slot_at(4));
     ASSERT_EQ(map.find(c), slot_at(5));
@@ -155,9 +155,9 @@ TEST(OrderMap, FullAtCapacityMinusOne)
     OrderMap map{g_memory, 8};
     for (std::uint64_t ref = 0; ref < 7; ++ref)
     {
-        ASSERT_TRUE(map.insert(ref, 1, 1, Side::Buy));
+        ASSERT_TRUE(map.insert({.ref = ref, .shares = 1, .price = 1, .side = Side::Buy}));
     }
-    EXPECT_FALSE(map.insert(100, 1, 1, Side::Buy));
+    EXPECT_FALSE(map.insert({.ref = 100, .shares = 1, .price = 1, .side = Side::Buy}));
     EXPECT_EQ(map.find(100), nullptr);
     for (std::uint64_t ref = 0; ref < 7; ++ref)
     {
@@ -165,16 +165,16 @@ TEST(OrderMap, FullAtCapacityMinusOne)
     }
 
     map.erase(map.find(3));
-    EXPECT_TRUE(map.insert(100, 1, 1, Side::Buy));
+    EXPECT_TRUE(map.insert({.ref = 100, .shares = 1, .price = 1, .side = Side::Buy}));
     EXPECT_NE(map.find(100), nullptr);
 }
 
 TEST(OrderMap, FieldsPast31BitsRejected)
 {
     OrderMap map{g_memory, 16};
-    EXPECT_FALSE(map.insert(1, MAX_FIELD_VALUE + 1, 100, Side::Buy));
-    EXPECT_FALSE(map.insert(2, 100, MAX_FIELD_VALUE + 1, Side::Buy));
-    ASSERT_TRUE(map.insert(3, MAX_FIELD_VALUE, MAX_FIELD_VALUE, Side::Sell));
+    EXPECT_FALSE(map.insert({.ref = 1, .shares = MAX_FIELD_VALUE + 1, .price = 100, .side = Side::Buy}));
+    EXPECT_FALSE(map.insert({.ref = 2, .shares = 100, .price = MAX_FIELD_VALUE + 1, .side = Side::Buy}));
+    ASSERT_TRUE(map.insert({.ref = 3, .shares = MAX_FIELD_VALUE, .price = MAX_FIELD_VALUE, .side = Side::Sell}));
     EXPECT_EQ((*map.find(3)).remaining, MAX_FIELD_VALUE);
     EXPECT_EQ((*map.find(3)).price, MAX_FIELD_VALUE);
     EXPECT_EQ((*map.find(3)).side, Side::Sell);
@@ -187,7 +187,7 @@ TEST(OrderMap, StridedRefsSpreadAcrossHomes)
     std::set<std::size_t> homes;
     for (std::uint64_t i = 0; i < 512; ++i)
     {
-        homes.insert(map.home(i * 1024));
+        homes.insert(map.get_home_slot(i * 1024));
     }
     EXPECT_GE(homes.size(), 450u);
 }
@@ -219,7 +219,7 @@ TEST(OrderMap, MatchesUnorderedMapOverRandomOps)
             next_ref += 1 + rng() % 8;
             Order order{static_cast<std::uint32_t>(rng() % 10'000), static_cast<std::uint32_t>(rng() % 5'000'000),
                         rng() % 2 == 0 ? Side::Buy : Side::Sell};
-            bool inserted = map.insert(next_ref, order.shares, order.price, order.side);
+            bool inserted = map.insert({.ref = next_ref, .shares = order.shares, .price = order.price, .side = order.side});
             ASSERT_EQ(inserted, reference.size() < CAPACITY - 1);
             if (inserted)
             {

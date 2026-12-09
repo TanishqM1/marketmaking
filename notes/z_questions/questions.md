@@ -15,6 +15,8 @@ What does "on the wire" mean?
 
 Why does the size/order of the content we recieve not actually matter? Does it matter for our buffer?
 
+Move semantics: copy vs move (`const T&` vs `T&&`), `= delete` vs `= default`, what a defaulted move leaves behind in the moved-from object, and why `std::vector<OrderMap>` won't compile without a move constructor even though we `reserve()` and it never reallocates.
+
 Order map: on a replayed real feed day, what's the peak live-order count (→ CAPACITY), and which wins on p99: our one shared map, per-symbol maps, or a direct array orders[ref]?
 
 ## Finance

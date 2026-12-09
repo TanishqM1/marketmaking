@@ -58,7 +58,7 @@ TEST(Market, MapsAreSeparate)
     memory::HugepageAllocator allocator{g_memory};
     Market                    market{allocator, STOCKS};
 
-    ASSERT_TRUE((*market.order_map(7)).insert(1, 100, 1'000'000, Side::Buy));
+    ASSERT_TRUE((*market.order_map(7)).insert({.ref = 1, .shares = 100, .price = 1'000'000, .side = Side::Buy}));
     EXPECT_NE((*market.order_map(7)).find(1), nullptr);
     EXPECT_EQ((*market.order_map(9)).find(1), nullptr);
     EXPECT_EQ((*market.order_map(12)).find(1), nullptr);

@@ -282,14 +282,21 @@ NOT inlined                          INLINED
 The offset folds into the addressing mode — *that's* what makes `constexpr` offsets pay off.
 Calling a small function from another is free once inlined.
 
-### The compiler can only inline code it can see
-Inlining needs the **body** in the caller's TU. `#include` pastes the header in, so a body in the
-`.hpp` is visible everywhere; a body in a `.cpp` is a promise → a real call.
+### Q: sometimes we have implementation directly in the .hpp file. is this a design decision or what?
+Yes, a standing rule: **hot path → `.hpp`, startup → `.cpp`**, because **the compiler can only
+inline code it can see.** Inlining needs the **body** in the caller's TU. `#include` pastes the header in, so a body in the `.hpp` is visible everywhere; a body
+in a `.cpp` is a promise → a real call.
 
-| code | goes in | why |
-|---|---|---|
-| hot (book handlers, order map, scans) — every message | `.hpp`, inside the class | inlined: no call, fields stay in registers |
-| cold (setup, error reporting) | `.cpp` | call cost irrelevant; keeps headers and I-cache lean |
+| code | goes in | why | mm_linux examples |
+|---|---|---|---|
+| hot — every packet / message / field | `.hpp`, inside the class | inlined: no call, fields stay in registers | ring `spsc_*`, `OrderMap::insert/find/erase/home`, `Market::order_map`, itch `read_be*` |
+| trivial getters | `.hpp` | free once inlined | `slot_count()`, `remaining()` |
+| templates | `.hpp` (**required**) | the body is instantiated where it's used | `prefault_stack<BYTES>` |
+| cold — startup, error reporting | `.cpp` | call cost irrelevant; keeps headers and I-cache lean | every constructor (`PacketRing`, `OrderMap`, `Market`, `HugePageRegion`, `HugepageAllocator`), `lock_all_memory`, `pin_current_thread` |
+
+**Why not everything in headers:** every `.cpp` that includes the header recompiles on any change
+(slower builds), and startup code (`std::to_string`, exception messages, syscalls) gains nothing
+from inlining.
 
 ⚠ **The `inline` keyword doesn't request inlining.** It's an ODR exemption letting a definition
 appear in many TUs (i.e. live in a header). Member functions defined inside a class are implicitly
