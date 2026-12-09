@@ -10,7 +10,7 @@
  *     |
  *     +-- startup()        pin to HOT_CORE + mlockall + prefault the stack
  *     +-- HugePageRegion   1 GB hugepage, prefaulted; packet buffer carved from it
- *     +-- PacketRing       descriptors + frames laid out in the hugepage (not used yet)
+ *     +-- PacketRing       N slots [length | packet] laid out in the hugepage (not used yet)
  *     +-- UDP_Receiver     socket() + bind()
  *     |
  *     +-- loop forever:    receive(buffer) -> span{ptr, len} -> process_packet()
@@ -32,12 +32,12 @@ inline constexpr std::size_t   HOT_REGION_SIZE     = std::size_t{1} << 30;
 // bytes of the main thread's stack prefaulted at startup (4 MB), so the hot loop's calls never page-fault.
 // TODO(#44): move to the config file.
 inline constexpr std::size_t   STACK_PREFAULT_SIZE = 4 * 1024 * 1024;
-// how many packets can wait in the ring at once (power of two). not bytes: bytes = slots x (16 + FRAME_SIZE).
+// how many packets can wait in the ring at once (power of two). not bytes: bytes = slots x SLOT_SIZE (8 MB).
 // TODO(#44): move to the config file.
 inline constexpr std::size_t   RING_SLOTS          = 4096;
-// bytes per ring frame (one packet each): above a 1472 B UDP payload / ~1518 B Ethernet frame, AF_XDP-sized.
+// bytes per ring slot: 8 B length + up to 2040 B of packet (above a 1472 B UDP payload / ~1518 B Ethernet frame).
 // TODO(#44): move to the config file.
-inline constexpr std::size_t   FRAME_SIZE          = 2048;
+inline constexpr std::size_t   SLOT_SIZE           = 2048;
 // core the main thread (the hot path: receive -> parse -> ...) is pinned to. core 0 is left to the OS.
 // TODO(#44): move to the config file.
 inline constexpr unsigned      HOT_CORE            = 1;

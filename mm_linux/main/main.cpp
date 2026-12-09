@@ -67,12 +67,12 @@ int main()
         // A/B arbitration (#41 holds packets across a gap), or handing packets to another core.
         mm::PacketBuffer buffer = hugepages.bytes().first<mm::PACKET_BUFFER_SIZE>();
 //============================================================================================================
-        // the ring's descriptors + frames, laid out right after the placeholder buffer in the hugepage.
+        // the ring's slots, laid out right after the placeholder buffer in the hugepage.
         // TODO(#40): once a writer thread fills the ring (fake NIC / AF_XDP), the loop becomes
         // spsc_reader_peek() -> process_packet() -> spsc_reader_release() and buffer goes away.
         // TODO: remove [[maybe_unused]] once the loop uses the ring.
         [[maybe_unused]] mm::ring::PacketRing ring{hugepages.bytes().subspan(mm::PACKET_BUFFER_SIZE), mm::RING_SLOTS,
-                                                   mm::FRAME_SIZE};
+                                                   mm::SLOT_SIZE};
         mm::input::UDP_Receiver input{mm::INPUT_PORT};
 
         while (true)

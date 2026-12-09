@@ -1,16 +1,19 @@
 /*
- * ring: the packet ring's memory layout, built once at startup (AF_XDP-shaped).
+ * ring: an SPSC (single-producer, single-consumer) packet ring, built once at startup.
  *
- * N slots. Each slot is a 16-byte descriptor that points at its own fixed-size
- * frame (one packet per frame). Descriptors and frames are carved, contiguous,
- * out of the locked + prefaulted hugepage region; nothing is allocated here.
+ * N fixed-size slots, back to back, carved out of the locked + prefaulted hugepage
+ * region; nothing is allocated here. Each slot holds its packet inline: an 8-byte
+ * length header, then the packet bytes (the "frame").
  *
- *   memory (a span from the hugepage, kCacheLine-aligned)
- *   [ descriptors: N x 16 B, packed | pad to kCacheLine | frames: N x frame_size ]
+ *   memory (a span from the hugepage, kCacheLine-aligned), N x slot_size bytes
+ *   [ slot 0 | slot 1 | slot 2 | ... | slot N-1 ]
  *
- *   descriptor i { frame, length } --frame--> frames_base + i * frame_size
+ *   slot i, at memory + i * slot_size (always on a cache line boundary)
+ *   [ length 8 B | frame: up to slot_size - 8 B of packet ..................... ]
+ *   |<--------------- first cache line --------------->|
  *
- *   one 128 B cache line holds 8 descriptors:  [ d0 d1 d2 d3 d4 d5 d6 d7 ]
+ * The length rides on the packet's first cache line: no separate descriptor line to
+ * fetch, and no pointer to follow before the packet bytes.
  *
  * Ownership is tracked by two indices, not a per-slot status. Each lives on its
  * own cache line and has exactly one writer:
@@ -30,21 +33,23 @@
  *
  * Moving packets through it:
  *
- *   writer (tests now; fake NIC / AF_XDP later)     reader (hot thread, core 1)
+ *   writer (tests now; fake NIC later)              reader (hot thread, core 1)
  *     f = spsc_writer_frame()   {} if full            p = spsc_reader_peek()    {} if empty
  *     write packet into f                             process_packet(p)         (in place)
- *     spsc_writer_commit(len)   head++ (release)      spsc_reader_release()     tail++ (release)
+ *     spsc_writer_commit(len)   length -> header,     spsc_reader_release()     tail++ (release)
+ *                               head++ (release)
  *
  * The release store on head makes the frame bytes + length visible to the reader
  * before it sees the new head (it loads head with acquire). The release store on
- * tail tells the writer the reader is done with that frame. No locks.
+ * tail tells the writer the reader is done with that slot. No locks.
  *
  * Each side keeps a private copy of the OTHER side's index (m_cached_tail,
  * m_cached_head) and only re-reads the shared one when the ring looks full / empty,
  * so it doesn't pull the other core's cache line on every packet.
  *
- * Nothing writes the ring at runtime yet: the writer thread (fake NIC, then AF_XDP)
- * comes with the input I/O work, TODO(#40).
+ * Nothing writes the ring at runtime yet: the writer thread (fake NIC) comes with the
+ * input I/O work. With AF_XDP the kernel's RX ring (descriptors into UMEM) replaces
+ * this ring on the input path, TODO(#40).
  */
 #pragma once
 
@@ -53,17 +58,13 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 namespace mm::ring
 {
-struct Descriptor
-{
-    std::byte*    frame;
-    std::uint64_t length;
-};
+inline constexpr std::size_t SLOT_HEADER_SIZE = sizeof(std::uint64_t);
 
-static_assert(sizeof(Descriptor) == 16, "8 descriptors per 128 B cache line");
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "head/tail must not hide a lock");
 
 // some info on how std::atomic is working here. because we rely on two variables (head and tail) to make decisions on how we
@@ -87,24 +88,21 @@ static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "head/tail must n
 class PacketRing
 {
   public:
-    // how many total bytes do we need? (slot_count * frame_size). cannot discard, return total byte amount (size_t).
-    [[nodiscard]] static std::size_t bytes_required(std::size_t slot_count, std::size_t frame_size) noexcept;
+    // how many total bytes do we need? (slot_count * slot_size). cannot discard, return total byte amount (size_t).
+    [[nodiscard]] static std::size_t bytes_required(std::size_t slot_count, std::size_t slot_size) noexcept;
 
-    // constructor. params are: <ptr to start of next free memory, total remaining memory, # of slots we want, size of each frame>.
-    PacketRing(std::span<std::byte> memory, std::size_t slot_count, std::size_t frame_size);
+    // constructor. params are: <ptr to start of next free memory, total remaining memory, # of slots we want, size of each slot>.
+    PacketRing(std::span<std::byte> memory, std::size_t slot_count, std::size_t slot_size);
 
-    // safeguard to ensure object CANNOT be copied. (a copy would mean TWO sets of head/tail over the SAME descriptors,
+    // safeguard to ensure object CANNOT be copied. (a copy would mean TWO sets of head/tail over the SAME slots,
     // each copy thinking it owns slots the other is using. the memory itself is owned by HugePageRegion, not the ring).
     PacketRing(const PacketRing&)            = delete;
     PacketRing& operator=(const PacketRing&) = delete;
 
-    // normal getters, slot_count, frame_size and the current slot (given a specific index). cannot be discarded! (compile-time semantics).
+    // normal getters, slot_count, slot_size and the current slot (given a specific index). cannot be discarded! (compile-time semantics).
     [[nodiscard]] std::size_t slot_count() const noexcept { return m_slot_count; }
-    [[nodiscard]] std::size_t frame_size() const noexcept { return m_frame_size; }
+    [[nodiscard]] std::size_t slot_size() const noexcept { return m_slot_size; }
     [[nodiscard]] std::size_t slot(std::uint64_t index) const noexcept { return index & m_mask; }
-
-    // return a reference to the descriptor struct (where it lives in the hugepage) at a slot, which contains ptr to START of frame, and an 8-byte "length" integer.
-    [[nodiscard]] const Descriptor& descriptor(std::size_t slot) const noexcept { return m_descriptors[slot]; }
 
     // getters for head and tail.
     [[nodiscard]] const std::atomic<std::uint64_t>& head() const noexcept { return m_head; }
@@ -129,14 +127,15 @@ class PacketRing
                 return {};
             }
         }
-        // otherwise return the descriptor ptr and size.
-        return {m_descriptors[slot(head)].frame, m_frame_size};
+        // otherwise return the frame ptr (right after the slot's length header) and its size.
+        return {slot_start(head) + SLOT_HEADER_SIZE, m_slot_size - SLOT_HEADER_SIZE};
     }
 
     void spsc_writer_commit(std::size_t length) noexcept
     {
-        std::uint64_t head = m_head.load(std::memory_order_relaxed);
-        m_descriptors[slot(head)].length = length;
+        std::uint64_t head          = m_head.load(std::memory_order_relaxed);
+        std::uint64_t packet_length = length;
+        std::memcpy(slot_start(head), &packet_length, sizeof(packet_length));
         m_head.store(head + 1, std::memory_order_release);
     }
 
@@ -144,7 +143,7 @@ class PacketRing
 
     // std::span return type is <ptr, byte> accessed by .data() and .size(). (std::byte is JUST the type).
 
-    // [[nodiscard]] -> value must be used. "noexcept" -> function WONT throw exception. 
+    // [[nodiscard]] -> value must be used. "noexcept" -> function WONT throw exception.
     // this is mostly for clean code & documentation
     [[nodiscard]] std::span<const std::byte> spsc_reader_peek() noexcept
     {
@@ -164,10 +163,12 @@ class PacketRing
                 return {};
             }
         }
-        // grab the next Descriptor. (<frame ptr, packet length>).
-        const Descriptor& descriptor = m_descriptors[slot(tail)];
+        // grab the next slot, and read the packet length from its header (first 8 bytes).
+        std::byte*    slot_bytes = slot_start(tail);
+        std::uint64_t length;
+        std::memcpy(&length, slot_bytes, sizeof(length));
         // return the pointer & length.
-        return {descriptor.frame, descriptor.length};
+        return {slot_bytes + SLOT_HEADER_SIZE, length};
     }
 
     // the way the flow works is:
@@ -179,7 +180,7 @@ class PacketRing
     // .store - apart of std::atomic, for atomic stores
     // .load() - apart of std::atomic, for atomic writes. we add 1 to the current value we read
 
-    // std::memory_order_release is simple, just states that all work BEFORE this store (the locks that we have) MUST 
+    // std::memory_order_release is simple, just states that all work BEFORE this store (the locks that we have) MUST
     // be FINISHED, before this line can run.
     void spsc_reader_release() noexcept
     {
@@ -187,6 +188,8 @@ class PacketRing
     }
 
   private:
+    [[nodiscard]] std::byte* slot_start(std::uint64_t index) const noexcept { return m_slots + slot(index) * m_slot_size; }
+
   // creating the head and tail pointers, on their OWN cache line.
 
   // even though we don't need locks on these two variables (because we only have ONE write thread, the other one is JUST reeading)
@@ -205,17 +208,17 @@ class PacketRing
     alignas(kCacheLine) std::atomic<std::uint64_t> m_tail{0};
     std::uint64_t m_cached_head{0};
 
-    // ptr to the START of the descriptors
-    alignas(kCacheLine) Descriptor* m_descriptors{nullptr};
+    // ptr to the START of the slots
+    alignas(kCacheLine) std::byte* m_slots{nullptr};
 
-    // only variable INITIALIZATION for the # of slots, mask value (N-1, to get slots), and frame size
+    // only variable INITIALIZATION for the # of slots, mask value (N-1, to get slots), and slot size
     // these are UPDATED/SET when the constructor is called!
-    std::size_t m_slot_count{0}; 
+    std::size_t m_slot_count{0};
     std::size_t m_mask{0};
-    std::size_t m_frame_size{0};
+    std::size_t m_slot_size{0};
 };
 
-// once I run this on my main PC (windows) with a linux VM, 
+// once I run this on my main PC (windows) with a linux VM,
 // or just normal kernel bypass, I will implement the template metagrogamming version of it, just for clarity, real-word use.
 
 // TEMPLATE VERSION: N (= the slot count, how many packets the ring holds, e.g. RING_SLOTS = 4096)
@@ -230,8 +233,8 @@ class PacketRing
 //     static_assert(N > 0 && (N & (N - 1)) == 0, "N must be a power of two");
 //
 //   public:
-//     [[nodiscard]] static constexpr std::size_t bytes_required(std::size_t frame_size) noexcept;
-//     PacketRing(std::span<std::byte> memory, std::size_t frame_size);
+//     [[nodiscard]] static constexpr std::size_t bytes_required(std::size_t slot_size) noexcept;
+//     PacketRing(std::span<std::byte> memory, std::size_t slot_size);
 //
 //     [[nodiscard]] static constexpr std::size_t slot_count() noexcept { return N; }
 //     [[nodiscard]] static constexpr std::size_t slot(std::uint64_t index) noexcept { return index & (N - 1); }
@@ -239,5 +242,5 @@ class PacketRing
 //     // the whole body moves into this header: templates must be visible where they're used.
 // };
 //
-// usage:  mm::ring::PacketRing<mm::RING_SLOTS> ring{memory, mm::FRAME_SIZE};
+// usage:  mm::ring::PacketRing<mm::RING_SLOTS> ring{memory, mm::SLOT_SIZE};
 } // namespace mm::ring
