@@ -17,7 +17,7 @@ Why does the size/order of the content we recieve not actually matter? Does it m
 
 Move semantics: copy vs move (`const T&` vs `T&&`), `= delete` vs `= default`, what a defaulted move leaves behind in the moved-from object, and why `std::vector<OrderMap>` won't compile without a move constructor even though we `reserve()` and it never reallocates.
 
-Order map: on a replayed real feed day, what's the peak live-order count (→ CAPACITY), and which wins on p99: our one shared map, per-symbol maps, or a direct array orders[ref]?
+Order map: on a replayed real feed day, what's the peak live-order count per stock (→ order_capacity), the day's max ref, and does a direct array orders[ref] beat our per-stock maps on p99?
 
 ## Finance
 

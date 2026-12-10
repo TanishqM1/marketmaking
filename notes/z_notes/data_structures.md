@@ -113,6 +113,33 @@ allocated **once** and never grows, shrinks, or frees.
 **Gotcha:** erase *moves* other entries → never hold an `OrderEntry*` across an erase. (`reduce`
 reads `side` / `abs_tick` before erasing for this reason.)
 
+### Q: what were our 4 options for ref → order?
+
+Every E / C / X / D / U message names its order only by `ref`, so each one starts with this lookup.
+There are four common layouts. **We built #3**: one map per stock, sized for that stock.
+
+| # | Layout | Lookup / delete | Memory | Fits when |
+|---|---|---|---|---|
+| 1 | flat array `arr[ref]` | 1 offset, no probing | grows with the **day's** ref count, every stock | refs dense + increasing (ITCH) |
+| 2 | ring array `arr[ref & MASK]` | 1 AND + offset | fixed (e.g. 16M slots) | old orders rarely still alive when their slot comes round again |
+| 3 | open addressing + backward-shift (ours) | hash + 1–2 probes; delete may shift | ∝ live orders | sparse / any ids, per stock |
+| 4 | Robin Hood + tombstones | fast, then slower as tombstones build up | ∝ live orders | low cancel rate (not HFT) |
+
+Why #3 for us:
+- **ITCH refs are unique per day across *all* stocks**, not per stock. We trade ~30 of thousands of
+  stocks, so a per-stock `arr[ref]` would be almost all empty. #1 only works as one global array.
+- **#2's trap:** an order that rests all day still sits in its slot when ref + 16M comes round.
+  You must store `ref` in the slot to catch it, plus a backup map for the overflow.
+- **#4** is ruled out: tombstones never get cleaned without a rehash mid-session
+  (see "Deletion" above). Robin Hood normally *uses* backward-shift anyway.
+
+**Gotcha:** #1 and #2 never move an entry, so the book's prev/next links can point straight into
+them. #3 *moves* entries on delete, so the L3 book needs a separate **order pool** (nodes stay
+put) with the map storing `ref → pool index`.
+
+> ⚠️ verify: the day's peak ref count (→ #1's real size), "cancels are >90% of traffic", and whether
+> a 16–64 MB table really stays in L3: L3 is shared, and only the hot part needs to be cached.
+
 ### Prefetching
 Read `order_ref` first, issue the lookup (or a prefetch), then decode the other fields while the
 miss is in flight — hides part of the one unavoidable miss.
