@@ -8,8 +8,8 @@
  *        +-- allocate_memory(N x sizeof(Book)) for the books (Book is cache-line aligned)
  *        +-- for each stock i:
  *               locate already listed .................... throw invalid_argument
- *               allocate_memory(bytes_required(stock)) for its order map, pool, levels,
- *               bitmaps and overflow; construct_at(books + i, ...), locate -> i
+ *               allocate_memory(bytes_required(stock)) for its order map, pool, levels
+ *               and bitmaps; construct_at(books + i, ...), locate -> i
  *
  * Book is trivially destructible (it only points into the hugepage), so nothing
  * needs destroying: the memory goes away with HugePageRegion.

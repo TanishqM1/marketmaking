@@ -112,6 +112,8 @@ allocated **once** and never grows, shrinks, or frees.
 
 **Gotcha:** erase *moves* other entries → never hold an `OrderEntry*` across an erase. (`reduce`
 reads `side` / `abs_tick` before erasing for this reason.)
+In mm_linux the map holds only `{ref, slot}`, so only `MapEntry`s move; orders stay put in the
+pool. `reduce` copies `slot` out before `erase` for the same reason.
 
 ### Q: what were our 4 options for ref → order?
 

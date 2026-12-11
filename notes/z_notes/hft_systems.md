@@ -194,64 +194,63 @@ orders) at 0.46 load. `Market` is ~65 MB → `static` in `main` (a 64 MB stack l
 startup — measured RSS 65.5 MB before the first R. Tests build `Market` on the heap and use `static`
 maps. ⚠️ the pre-touch is implicit (the zero-fill); firms make it explicit with `mlock` — #24.
 
-### Q: the architecture of book + map (mm_linux, v2, 2026-12-10)
+### Q: the architecture of book + map (mm_linux, minimal book, 2026-12-11)
 The section above is the old_m4 design. In mm_linux, `Market` holds only the locate table and the
-books. Each `Book` owns its own order store (order map + pool), price ladder and overflow store,
-all carved from the hugepage once at startup and never grown. Designed for real ITCH data: refs are
-only unique per day (the spec dropped "increasing" on 2009-02-03), and prices can land anywhere.
+books. Each `Book` owns its own order store (order map + pool), price ladder and bitmaps, all carved
+from the hugepage once at startup and never grown. Designed for real ITCH data: refs are only unique
+per day (the spec dropped "increasing" on 2009-02-03), so a hash map, not `orders[ref]`.
 ```
 Market (book/market.*)
  ├─ m_locate_to_index  uint16[65,536] = 128 KB    locate → book index, or NOT_TRADED (0xFFFF) → skip
  └─ m_books            [ Book 0 | Book 1 | ... ]   one per traded stock, cache-line aligned
 
-Book (book/book.*), one per stock, sized from its StockConfig:
- ├─ hot fields  best[bid, ask] (ladder index), overflow size[2], min_price, TickDivider, counters
+Book (book/book.*), one per stock, sized from its StockConfig {locate, close, tick, levels, max_orders}:
+ ├─ hot fields  best[bid, ask] (ladder index), free-list head, min_price, TickDivider
  ├─ OrderMap    ref (u64) → pool slot. Fibonacci hash, linear probe, backward-shift delete,
  │              capacity = pow2 ≥ 2 × max_orders → load ≤ 0.5      (book/order_map.*)
  ├─ pool        OrderEntry[max_orders] + LIFO free list (last freed slot = still in cache)
- ├─ ladder      Level[L] per side, window [min_price, min_price + L·tick) centred on close
- ├─ bitmaps     per side: 1 bit per level + 1 summary bit per 64-bit word
- └─ overflow    per side, sorted best-first: every price off the window or off the tick (cold)
+ ├─ ladder      Level[L] per side, window [min_price, min_price + L·tick) centred on close (≈ 0 – 2×close)
+ └─ bitmaps     per side: 1 bit per level (one level; scanned a word at a time)
 
 MapEntry   (16 B): ref u64 | slot u32 | pad
 OrderEntry (16 B): remaining:31 side:1 | price | prev slot | next slot
 Level      (16 B): qty | count | head slot | tail slot
 
 level FIFO (time priority):  head → [slot 7: 100] ⇄ [slot 2: 200] ⇄ [slot 9: 50] ← tail
-price → level: x = price − min_price; level = (x · magic) >> shift; off window/tick → overflow
+price → level: x = price − min_price; level = (x · magic) >> shift   (no divide)
 ```
 
 | ITCH | Book call | what happens |
 |---|---|---|
 | A / F | `add` | map insert, take a pool slot, append at the level's tail, set its bit, maybe move best |
 | E / C / X | `reduce` | shrink in place (keeps its place in line); all shares gone → remove |
-| D | `remove` | map erase, unlink prev/next, slot back on the free list; level empty → clear bit; was best → bitmap search |
+| D | `remove` | map erase, unlink prev/next, slot back on the free list; level empty → clear bit; was best → bitmap scan |
 | U | `replace` | remove old ref, add new ref at the **back**, same side |
 
-Each returns `BookUpdate{top_changed}`: true only if the best price or the qty/count there changed.
-The best is the better of the ladder best and the overflow's first entry. A crossed or locked book
-is allowed (halts can do that): `crossed()` reports it.
+Each returns `BookUpdate{top_changed}`: true if the best level was touched or moved. A crossed or
+locked book is allowed (halts can do that).
+
+**Minimal book = trusts every message.** Known ref, new ref unique, price in the window and on the
+tick, a free pool slot. Anything else is UB (unknown ref → null deref). Cut, tracked in #50:
+bad-input checks + counters, the cold overflow store (off-window / off-tick prices), `clear()`,
+`crossed()`, the two-level bitmap.
 
 **Why this shape (what a firm optimises):**
 - **Real data first.** Refs aren't promised dense or increasing, so a hash map, not `orders[ref]`.
-  Prices can be off the window or off the tick (sub-$1, half-penny, a big move), so they go to a cold
-  overflow store that keeps the book correct, instead of being left out.
 - **Size to what we trade.** The order map + pool scale with *our* stock's live orders, not the whole
   market's refs, so the hot set stays small. Freed slots are reused first, while still cached.
 - **Count dependent loads.** E = `book(locate)` → order map probe → pool entry → level. One more load
-  than the flat array; ⚠️ the p99 cost is unmeasured (#49 benchmarks it).
-- **Bound the tails.** The two-level bitmap finds the next best in a few word reads, however far.
+  than the flat array; ⚠️ the p99 cost is unmeasured (#49 benchmarks it, incl. price + side in the pad).
 - **One hot thread** runs every book plus the strategy: no locks, no padding against false sharing.
 
-**Example:** `E locate 9, ref 42, 30 shares` → `book(9)` = `table[9]` = 1 → `&m_books[1]` →
-`order_map.find(42)` = slot 17 → `pool[17]` has price $150.00 → its ladder level → qty −30, remaining −30 →
-`top_changed` only if $150.00 is the best bid.
+**Example:** `E locate 1, ref 42, 30 shares` → `book(1)` = `table[1]` = 0 → `&m_books[0]` →
+`order_map.find(42)` = slot 17 → `pool[17]` has price $150.00 → level 15,000 → qty −30, remaining −30 →
+`top_changed` only if 15,000 is the best bid.
 
 **Gotchas:**
-- Full pool or full overflow store → the order is dropped and counted; sizes come from a real day (#49).
-- A stock that leaves its window lives in the overflow store: correct, but each op there is a binary
-  search (#48).
-- `clear()` resets one book for gap recovery (#41).
+- Not wired yet: the hot loop decodes but never calls the books (#47).
+- The one-level scan has no bound: 131,072 levels = 2,048 words a side. p99 risk until #50.
+- Sizes (`levels`, `max_orders`) are placeholders until a real day is measured (#49).
 
 See also: [data_structures.md](data_structures.md), our 4 options for ref → order.
 

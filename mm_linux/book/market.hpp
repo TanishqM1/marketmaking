@@ -13,10 +13,10 @@
  *                           v     v     v
  *   m_books            [ book 0 | book 1 | book 2 ]   the Book objects, carved from the hugepage:
  *                                                      a fixed array, built once, nothing can grow it
- *                        each book's order map, order pool, levels, bitmaps and overflow are carved
+ *                        each book's order map, order pool, levels and bitmaps are carved
  *                        from the hugepage too, sized per stock (Book::bytes_required(stock))
  *
- *   StockConfig { locate, close_price, tick, levels, max_orders, overflow_levels }: one per traded stock.
+ *   StockConfig { locate, close_price, tick, levels, max_orders }: one per traded stock.
  *
  * Everything is built in the constructor at startup; book() is the hot-path call.
  */
