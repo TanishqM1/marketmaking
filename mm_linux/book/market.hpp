@@ -1,6 +1,5 @@
 /*
- * book/market: every traded stock's Book, the shared orders[ref] array, and the
- * locate -> book lookup.
+ * book/market: every traded stock's Book and the locate -> book lookup.
  *
  * ITCH tags every message with a 2-byte stock locate. Market turns it into that
  * stock's Book with one table load. Stocks we don't trade map to NOT_TRADED,
@@ -14,12 +13,10 @@
  *                           v     v     v
  *   m_books            [ book 0 | book 1 | book 2 ]   the Book objects, carved from the hugepage:
  *                                                      a fixed array, built once, nothing can grow it
- *                        each book's levels + bitmaps carved from the hugepage too, sized per stock
+ *                        each book's order map, order pool, levels, bitmaps and overflow are carved
+ *                        from the hugepage too, sized per stock (Book::bytes_required(stock))
  *
- *   m_orders           [ OrderEntry x max_order_ref ]  orders[ref], shared by every book
- *                        (ITCH refs are unique per day across all stocks)
- *
- *   StockConfig { locate, close_price, tick, levels }: one per traded stock, read at startup.
+ *   StockConfig { locate, close_price, tick, levels, max_orders, overflow_levels }: one per traded stock.
  *
  * Everything is built in the constructor at startup; book() is the hot-path call.
  */
@@ -44,7 +41,7 @@ class Market
   public:
 
     // allocate memory for this config
-    Market(memory::HugepageAllocator& allocator, std::span<const StockConfig> stocks, std::size_t max_order_ref);
+    Market(memory::HugepageAllocator& allocator, std::span<const StockConfig> stocks);
 
     // ensure copy is not allowed (needed for compiling)
     Market(const Market&)            = delete;
@@ -62,13 +59,11 @@ class Market
     }
 
     // list of ordermaps (the OrderMap objects live in the hugepage)
-    [[nodiscard]] std::span<const Book>       books() const noexcept { return m_books; }
-    [[nodiscard]] std::span<const OrderEntry> orders() const noexcept { return m_orders; }
+    [[nodiscard]] std::span<const Book> books() const noexcept { return m_books; }
 
   private:
         // list of ordermaps stored in std::vector
     std::span<std::uint16_t> m_locate_to_index;
     std::span<Book>          m_books;
-    std::span<OrderEntry>    m_orders;
 };
 } // namespace mm::book
