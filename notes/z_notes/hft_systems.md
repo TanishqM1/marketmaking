@@ -194,60 +194,64 @@ orders) at 0.46 load. `Market` is ~65 MB → `static` in `main` (a 64 MB stack l
 startup — measured RSS 65.5 MB before the first R. Tests build `Market` on the heap and use `static`
 maps. ⚠️ the pre-touch is implicit (the zero-fill); firms make it explicit with `mlock` — #24.
 
-### Q: the architecture of book + map (mm_linux, 2026-12-10)
-The section above is the old_m4 design. In mm_linux, the order map is gone. `Market` owns three
-flat arrays, all carved from the hugepage once at startup and never grown. Every hot-path lookup is
-an index, with no hash and no search.
+### Q: the architecture of book + map (mm_linux, v2, 2026-12-10)
+The section above is the old_m4 design. In mm_linux, `Market` holds only the locate table and the
+books. Each `Book` owns its own order store (hash index + pool), price ladder and overflow store,
+all carved from the hugepage once at startup and never grown. Designed for real ITCH data: refs are
+only unique per day (the spec dropped "increasing" on 2009-02-03), and prices can land anywhere.
 ```
 Market (book/market.*)
  ├─ m_locate_to_index  uint16[65,536] = 128 KB    locate → book index, or NOT_TRADED (0xFFFF) → skip
- ├─ m_books            [ Book 0 | Book 1 | ... ]   one per traded stock, cache-line aligned, back to back
- └─ m_orders           OrderEntry[MAX_ORDER_REF]   orders[ref], shared by every book
-                       2²⁵ × 16 B = 512 MB          (ITCH refs are unique across all stocks, all day)
+ └─ m_books            [ Book 0 | Book 1 | ... ]   one per traded stock, cache-line aligned
 
-Book (book/book.*), one per stock, its own carved memory:
- ├─ hot fields   best[bid, ask], min_price, TickDivider{magic, shift, tick}, → orders
- ├─ bid levels   Level[L]  + bid bitmap  L/64 × u64      (L = 16,384 → 256 KB + 2 KB)
- ├─ ask levels   Level[L]  + ask bitmap  L/64 × u64
- └─ counters     unknown_ref, ref_too_big, duplicate_ref, bad_shares, over_execute, outside
+Book (book/book.*), one per stock, sized from its StockConfig:
+ ├─ hot fields  best[bid, ask] (ladder index), overflow size[2], min_price, TickDivider, counters
+ ├─ OrderIndex  ref (u64) → pool slot. Fibonacci hash, linear probe, backward-shift delete,
+ │              capacity = pow2 ≥ 2 × max_orders → load ≤ 0.5      (book/order_index.*)
+ ├─ pool        OrderEntry[max_orders] + LIFO free list (last freed slot = still in cache)
+ ├─ ladder      Level[L] per side, window [min_price, min_price + L·tick) centred on close
+ ├─ bitmaps     per side: 1 bit per level + 1 summary bit per 64-bit word
+ └─ overflow    per side, sorted best-first: every price off the window or off the tick (cold)
 
-Level      (16 B): qty | count | head ref | tail ref              one slot per tick
-OrderEntry (16 B): remaining:31 occupied:1 | level:31 side:1 | prev ref | next ref
+IndexEntry (16 B): ref u64 | slot u32 | pad
+OrderEntry (16 B): remaining:31 side:1 | price | prev slot | next slot
+Level      (16 B): qty | count | head slot | tail slot
 
-level FIFO (time priority):  head → [501: 100] ⇄ [733: 200] ⇄ [902: 50] ← tail
-window: min_price = close − (L/2)·tick;  level = (price · magic) >> shift  (divide without a divide)
+level FIFO (time priority):  head → [slot 7: 100] ⇄ [slot 2: 200] ⇄ [slot 9: 50] ← tail
+price → level: x = price − min_price; level = (x · magic) >> shift; off window/tick → overflow
 ```
 
 | ITCH | Book call | what happens |
 |---|---|---|
-| A / F | `add` | append at the level's tail, set its bitmap bit, maybe move best |
+| A / F | `add` | index insert, take a pool slot, append at the level's tail, set its bit, maybe move best |
 | E / C / X | `reduce` | shrink in place (keeps its place in line); all shares gone → remove |
-| D | `remove` | unlink prev/next; level empty → clear bit; was best → bitmap search |
+| D | `remove` | index erase, unlink prev/next, slot back on the free list; level empty → clear bit; was best → bitmap search |
 | U | `replace` | remove old ref, add new ref at the **back**, same side |
 
-Each returns `BookUpdate{top_changed}`: true only if the best price or the qty/count there changed,
-so the strategy wakes only when the top moved.
+Each returns `BookUpdate{top_changed}`: true only if the best price or the qty/count there changed.
+The best is the better of the ladder best and the overflow's first entry. A crossed or locked book
+is allowed (halts can do that): `crossed()` reports it.
 
 **Why this shape (what a firm optimises):**
-- **Count dependent loads.** E for ref 9001 = `locate table → book`, then `orders[9001]` → level
-  index already stored → `levels[i]`. No price math, no hashing, no probing.
-- **RAM is free, cache isn't.** 512 MB for `orders[ref]` buys one-load lookups. Refs are handed out
-  in order, so the live orders cluster near the end of the array and stay in cache.
-- **Bitmap for the best price.** When the best level empties, `countl_zero` / `countr_zero` jump
-  64 levels per word instead of walking empty ticks.
-- **One hot thread** runs every book plus the strategy, so there are no locks and no padding against
-  false sharing. Entries are packed 16 B (4 per x86 line, 8 per M4 line).
+- **Real data first.** Refs aren't promised dense or increasing, so a hash index, not `orders[ref]`.
+  Prices can be off the window or off the tick (sub-$1, half-penny, a big move), so they go to a cold
+  overflow store that keeps the book correct, instead of being left out.
+- **Size to what we trade.** The index + pool scale with *our* stock's live orders, not the whole
+  market's refs, so the hot set stays small. Freed slots are reused first, while still cached.
+- **Count dependent loads.** E = `book(locate)` → index probe → pool entry → level. One more load
+  than the flat array; ⚠️ the p99 cost is unmeasured (#49 benchmarks it).
+- **Bound the tails.** The two-level bitmap finds the next best in a few word reads, however far.
+- **One hot thread** runs every book plus the strategy: no locks, no padding against false sharing.
 
 **Example:** `E locate 9, ref 42, 30 shares` → `book(9)` = `table[9]` = 1 → `&m_books[1]` →
-`orders[42]` says level 5,120 on the bid side → that level's qty −30, the order's remaining −30 →
-`top_changed` only if 5,120 is the best bid.
+`index.find(42)` = slot 17 → `pool[17]` has price $150.00 → its ladder level → qty −30, remaining −30 →
+`top_changed` only if $150.00 is the best bid.
 
 **Gotchas:**
-- Prices outside the window are stored with `level = OUTSIDE` and counted, not put in any level. Refs ≥
-  `MAX_ORDER_REF` are dropped and counted (#49). Recentering is #48.
-- The book trusts the locate: an E whose ref belongs to another stock's order isn't detected.
-
-> ⚠️ unmeasured: that `orders[ref]` beats per-stock hash maps on p99 needs a replayed real day.
+- Full pool or full overflow store → the order is dropped and counted; sizes come from a real day (#49).
+- A stock that leaves its window lives in the overflow store: correct, but each op there is a binary
+  search (#48).
+- `clear()` resets one book for gap recovery (#41).
 
 See also: [data_structures.md](data_structures.md), our 4 options for ref → order.
 

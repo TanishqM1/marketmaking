@@ -77,7 +77,7 @@ int main()
             allocator.allocate_memory(mm::ring::PacketRing::bytes_required(mm::RING_SLOTS, mm::SLOT_SIZE)), mm::RING_SLOTS,
             mm::SLOT_SIZE};
         // TODO(#47): remove [[maybe_unused]] once the hot loop drives the books.
-        [[maybe_unused]] mm::book::Market market{allocator, mm::STOCKS, mm::MAX_ORDER_REF};
+        [[maybe_unused]] mm::book::Market market{allocator, mm::STOCKS};
         mm::input::UDP_Receiver input{mm::INPUT_PORT};
 
         while (true)

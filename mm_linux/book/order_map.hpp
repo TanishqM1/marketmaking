@@ -1,7 +1,10 @@
 /*
  * book/order_map.hpp: retired. Not compiled (not in CMakeLists.txt), kept for reference.
- * The live design is book/book.hpp (orders[ref] + per-stock L3 Book).
+ * The live design is book/book.hpp (per-stock L3 Book: book/order_index + an order pool).
  */
+
+// REVIVED as book/order_index (ref -> pool slot): its entries now hold only a pool slot, so
+// backward-shift moving them breaks nothing. The order data and FIFO links live in the book's pool.
 
 // ==========================================================================================
 // ALTERNATIVE DESIGN: one open-addressing hash map per stock, ref -> {remaining, price, side},

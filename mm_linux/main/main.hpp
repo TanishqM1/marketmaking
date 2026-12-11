@@ -13,7 +13,7 @@
  *     +-- HugepageAllocator  hands out cache-aligned pieces of it, in order:
  *     |     packet buffer, PacketRing, Market
  *     +-- PacketRing         N slots [length | packet] laid out in the hugepage (not used yet)
- *     +-- Market             locate -> per-stock Book + shared orders[ref], from STOCKS (not used yet)
+ *     +-- Market             locate -> per-stock Book (own order index + pool), from STOCKS (not used yet)
  *     +-- UDP_Receiver       socket() + bind()
  *     |
  *     +-- loop forever:      receive(buffer) -> span{ptr, len} -> process_packet()
@@ -47,17 +47,16 @@ inline constexpr std::size_t   SLOT_SIZE           = 2048;
 // core the main thread (the hot path: receive -> parse -> ...) is pinned to. core 0 is left to the OS.
 // TODO(#44): move to the config file.
 inline constexpr unsigned      HOT_CORE            = 1;
-// stocks we trade (placeholder: 2 stocks + 1 ETF): locate, last close, tick, levels (window = close +- levels/2 ticks).
+// stocks we trade (placeholder: 2 stocks + 1 ETF): locate, last close, tick, levels (window = close +- levels/2 ticks),
+// max live orders, overflow price levels per side.
 // TODO(#44): move to the config file.
 // TODO(#46): get each locate from the ITCH R (stock directory) messages at startup instead of hardcoding it.
+// TODO(#49): size levels, max_orders and overflow_levels from a replayed real day.
 inline constexpr std::array<book::StockConfig, 3> STOCKS{{
-    {.locate = 1, .close_price = 1'500'000, .tick = 100, .levels = 16384},
-    {.locate = 2, .close_price = 4'200'000, .tick = 100, .levels = 16384},
-    {.locate = 3, .close_price = 5'900'000, .tick = 100, .levels = 16384},
+    {.locate = 1, .close_price = 1'500'000, .tick = 100, .levels = 32768, .max_orders = 1u << 18, .overflow_levels = 4096},
+    {.locate = 2, .close_price = 4'200'000, .tick = 100, .levels = 131072, .max_orders = 1u << 18, .overflow_levels = 4096},
+    {.locate = 3, .close_price = 5'900'000, .tick = 100, .levels = 131072, .max_orders = 1u << 18, .overflow_levels = 4096},
 }};
-// TODO(#44): move to the config file.
-// TODO(#49): size it from a replayed day's highest order ref, or switch designs.
-inline constexpr std::size_t MAX_ORDER_REF = std::size_t{1} << 25;
 
 // basic packet buffer (for now). contigous view into the locked hugepage region, no kernel bypass, or anything like that.
 using PacketBuffer = std::span<std::byte, PACKET_BUFFER_SIZE>;
