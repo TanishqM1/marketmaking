@@ -196,7 +196,7 @@ maps. ⚠️ the pre-touch is implicit (the zero-fill); firms make it explicit w
 
 ### Q: the architecture of book + map (mm_linux, v2, 2026-12-10)
 The section above is the old_m4 design. In mm_linux, `Market` holds only the locate table and the
-books. Each `Book` owns its own order store (hash index + pool), price ladder and overflow store,
+books. Each `Book` owns its own order store (order map + pool), price ladder and overflow store,
 all carved from the hugepage once at startup and never grown. Designed for real ITCH data: refs are
 only unique per day (the spec dropped "increasing" on 2009-02-03), and prices can land anywhere.
 ```
@@ -206,14 +206,14 @@ Market (book/market.*)
 
 Book (book/book.*), one per stock, sized from its StockConfig:
  ├─ hot fields  best[bid, ask] (ladder index), overflow size[2], min_price, TickDivider, counters
- ├─ OrderIndex  ref (u64) → pool slot. Fibonacci hash, linear probe, backward-shift delete,
- │              capacity = pow2 ≥ 2 × max_orders → load ≤ 0.5      (book/order_index.*)
+ ├─ OrderMap    ref (u64) → pool slot. Fibonacci hash, linear probe, backward-shift delete,
+ │              capacity = pow2 ≥ 2 × max_orders → load ≤ 0.5      (book/order_map.*)
  ├─ pool        OrderEntry[max_orders] + LIFO free list (last freed slot = still in cache)
  ├─ ladder      Level[L] per side, window [min_price, min_price + L·tick) centred on close
  ├─ bitmaps     per side: 1 bit per level + 1 summary bit per 64-bit word
  └─ overflow    per side, sorted best-first: every price off the window or off the tick (cold)
 
-IndexEntry (16 B): ref u64 | slot u32 | pad
+MapEntry   (16 B): ref u64 | slot u32 | pad
 OrderEntry (16 B): remaining:31 side:1 | price | prev slot | next slot
 Level      (16 B): qty | count | head slot | tail slot
 
@@ -223,9 +223,9 @@ price → level: x = price − min_price; level = (x · magic) >> shift; off win
 
 | ITCH | Book call | what happens |
 |---|---|---|
-| A / F | `add` | index insert, take a pool slot, append at the level's tail, set its bit, maybe move best |
+| A / F | `add` | map insert, take a pool slot, append at the level's tail, set its bit, maybe move best |
 | E / C / X | `reduce` | shrink in place (keeps its place in line); all shares gone → remove |
-| D | `remove` | index erase, unlink prev/next, slot back on the free list; level empty → clear bit; was best → bitmap search |
+| D | `remove` | map erase, unlink prev/next, slot back on the free list; level empty → clear bit; was best → bitmap search |
 | U | `replace` | remove old ref, add new ref at the **back**, same side |
 
 Each returns `BookUpdate{top_changed}`: true only if the best price or the qty/count there changed.
@@ -233,18 +233,18 @@ The best is the better of the ladder best and the overflow's first entry. A cros
 is allowed (halts can do that): `crossed()` reports it.
 
 **Why this shape (what a firm optimises):**
-- **Real data first.** Refs aren't promised dense or increasing, so a hash index, not `orders[ref]`.
+- **Real data first.** Refs aren't promised dense or increasing, so a hash map, not `orders[ref]`.
   Prices can be off the window or off the tick (sub-$1, half-penny, a big move), so they go to a cold
   overflow store that keeps the book correct, instead of being left out.
-- **Size to what we trade.** The index + pool scale with *our* stock's live orders, not the whole
+- **Size to what we trade.** The order map + pool scale with *our* stock's live orders, not the whole
   market's refs, so the hot set stays small. Freed slots are reused first, while still cached.
-- **Count dependent loads.** E = `book(locate)` → index probe → pool entry → level. One more load
+- **Count dependent loads.** E = `book(locate)` → order map probe → pool entry → level. One more load
   than the flat array; ⚠️ the p99 cost is unmeasured (#49 benchmarks it).
 - **Bound the tails.** The two-level bitmap finds the next best in a few word reads, however far.
 - **One hot thread** runs every book plus the strategy: no locks, no padding against false sharing.
 
 **Example:** `E locate 9, ref 42, 30 shares` → `book(9)` = `table[9]` = 1 → `&m_books[1]` →
-`index.find(42)` = slot 17 → `pool[17]` has price $150.00 → its ladder level → qty −30, remaining −30 →
+`order_map.find(42)` = slot 17 → `pool[17]` has price $150.00 → its ladder level → qty −30, remaining −30 →
 `top_changed` only if $150.00 is the best bid.
 
 **Gotchas:**

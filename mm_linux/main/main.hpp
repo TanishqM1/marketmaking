@@ -13,7 +13,7 @@
  *     +-- HugepageAllocator  hands out cache-aligned pieces of it, in order:
  *     |     packet buffer, PacketRing, Market
  *     +-- PacketRing         N slots [length | packet] laid out in the hugepage (not used yet)
- *     +-- Market             locate -> per-stock Book (own order index + pool), from STOCKS (not used yet)
+ *     +-- Market             locate -> per-stock Book (own order map + pool), from STOCKS (not used yet)
  *     +-- UDP_Receiver       socket() + bind()
  *     |
  *     +-- loop forever:      receive(buffer) -> span{ptr, len} -> process_packet()

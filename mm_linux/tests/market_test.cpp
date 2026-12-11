@@ -3,7 +3,7 @@
  *
  *   traded locate     ->  its own Book, with the configured window
  *   untraded locate   ->  nullptr
- *   orders            ->  each book has its own index + pool: the same ref can live in two books
+ *   orders            ->  each book has its own order map + pool: the same ref can live in two books
  *   books are separate->  an order in one stock's levels isn't in another's
  *   books + their memory  ->  live inside the allocator's region (the hugepage in mm)
  *   duplicate locate / bad levels / bad max_orders  ->  invalid_argument;  out of room  ->  length_error

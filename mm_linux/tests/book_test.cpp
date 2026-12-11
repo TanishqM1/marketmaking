@@ -187,7 +187,7 @@ TEST(Book, StructsAre16Bytes)
 {
     EXPECT_EQ(sizeof(OrderEntry), 16u);
     EXPECT_EQ(sizeof(Level), 16u);
-    EXPECT_EQ(sizeof(IndexEntry), 16u);
+    EXPECT_EQ(sizeof(MapEntry), 16u);
 }
 
 TEST(Book, WindowIsCenteredOnClose)
