@@ -194,6 +194,63 @@ orders) at 0.46 load. `Market` is ~65 MB → `static` in `main` (a 64 MB stack l
 startup — measured RSS 65.5 MB before the first R. Tests build `Market` on the heap and use `static`
 maps. ⚠️ the pre-touch is implicit (the zero-fill); firms make it explicit with `mlock` — #24.
 
+### Q: the architecture of book + map (mm_linux, 2026-12-10)
+The section above is the old_m4 design. In mm_linux, the order map is gone. `Market` owns three
+flat arrays, all carved from the hugepage once at startup and never grown. Every hot-path lookup is
+an index, with no hash and no search.
+```
+Market (book/market.*)
+ ├─ m_locate_to_index  uint16[65,536] = 128 KB    locate → book index, or NOT_TRADED (0xFFFF) → skip
+ ├─ m_books            [ Book 0 | Book 1 | ... ]   one per traded stock, cache-line aligned, back to back
+ └─ m_orders           OrderEntry[MAX_ORDER_REF]   orders[ref], shared by every book
+                       2²⁵ × 16 B = 512 MB          (ITCH refs are unique across all stocks, all day)
+
+Book (book/book.*), one per stock, its own carved memory:
+ ├─ hot fields   best[bid, ask], min_price, TickDivider{magic, shift, tick}, → orders
+ ├─ bid levels   Level[L]  + bid bitmap  L/64 × u64      (L = 16,384 → 256 KB + 2 KB)
+ ├─ ask levels   Level[L]  + ask bitmap  L/64 × u64
+ └─ counters     unknown_ref, ref_too_big, duplicate_ref, bad_shares, over_execute, outside
+
+Level      (16 B): qty | count | head ref | tail ref              one slot per tick
+OrderEntry (16 B): remaining:31 occupied:1 | level:31 side:1 | prev ref | next ref
+
+level FIFO (time priority):  head → [501: 100] ⇄ [733: 200] ⇄ [902: 50] ← tail
+window: min_price = close − (L/2)·tick;  level = (price · magic) >> shift  (divide without a divide)
+```
+
+| ITCH | Book call | what happens |
+|---|---|---|
+| A / F | `add` | append at the level's tail, set its bitmap bit, maybe move best |
+| E / C / X | `reduce` | shrink in place (keeps its place in line); all shares gone → remove |
+| D | `remove` | unlink prev/next; level empty → clear bit; was best → bitmap search |
+| U | `replace` | remove old ref, add new ref at the **back**, same side |
+
+Each returns `BookUpdate{top_changed}`: true only if the best price or the qty/count there changed,
+so the strategy wakes only when the top moved.
+
+**Why this shape (what a firm optimises):**
+- **Count dependent loads.** E for ref 9001 = `locate table → book`, then `orders[9001]` → level
+  index already stored → `levels[i]`. No price math, no hashing, no probing.
+- **RAM is free, cache isn't.** 512 MB for `orders[ref]` buys one-load lookups. Refs are handed out
+  in order, so the live orders cluster near the end of the array and stay in cache.
+- **Bitmap for the best price.** When the best level empties, `countl_zero` / `countr_zero` jump
+  64 levels per word instead of walking empty ticks.
+- **One hot thread** runs every book plus the strategy, so there are no locks and no padding against
+  false sharing. Entries are packed 16 B (4 per x86 line, 8 per M4 line).
+
+**Example:** `E locate 9, ref 42, 30 shares` → `book(9)` = `table[9]` = 1 → `&m_books[1]` →
+`orders[42]` says level 5,120 on the bid side → that level's qty −30, the order's remaining −30 →
+`top_changed` only if 5,120 is the best bid.
+
+**Gotchas:**
+- Prices outside the window are stored with `level = OUTSIDE` and counted, not put in any level. Refs ≥
+  `MAX_ORDER_REF` are dropped and counted (#49). Recentering is #48.
+- The book trusts the locate: an E whose ref belongs to another stock's order isn't detected.
+
+> ⚠️ unmeasured: that `orders[ref]` beats per-stock hash maps on p99 needs a replayed real day.
+
+See also: [data_structures.md](data_structures.md), our 4 options for ref → order.
+
 ### Startup: config + R messages → books
 `app/startup.*` + `app/main.cpp`. Everything before the hot loop. It runs once, before trading, so
 it may allocate, throw, and use `std::map`. The hot path only ever touches `locate_to_book`,

@@ -23,7 +23,7 @@ target_include_directories(itch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_library(memory memory/memory.cpp)
 target_include_directories(memory PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-add_library(book book/order_map.cpp book/market.cpp)
+add_library(book book/book.cpp book/market.cpp)
 target_include_directories(book PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(book PUBLIC memory)
 
@@ -59,9 +59,9 @@ add_executable(platform_test tests/platform_test.cpp)
 target_link_libraries(platform_test PRIVATE platform GTest::gtest_main)
 gtest_discover_tests(platform_test)
 
-add_executable(order_map_test tests/order_map_test.cpp)
-target_link_libraries(order_map_test PRIVATE book GTest::gtest_main)
-gtest_discover_tests(order_map_test)
+add_executable(book_test tests/book_test.cpp)
+target_link_libraries(book_test PRIVATE book GTest::gtest_main)
+gtest_discover_tests(book_test)
 
 add_executable(market_test tests/market_test.cpp)
 target_link_libraries(market_test PRIVATE book GTest::gtest_main)
