@@ -205,7 +205,7 @@ Market (book/market.*)
  └─ m_books            [ Book 0 | Book 1 | ... ]   one per traded stock, cache-line aligned
 
 Book (book/book.*), one per stock, sized from its StockConfig {locate, close, tick, levels, max_orders}:
- ├─ hot fields  best[bid, ask] (ladder index), free-list head, min_price, TickDivider
+ ├─ hot fields  best[bid, ask] (ladder index), free-list head, min_price, PriceToLevel
  ├─ OrderMap    ref (u64) → pool slot. Fibonacci hash, linear probe, backward-shift delete,
  │              capacity = pow2 ≥ 2 × max_orders → load ≤ 0.5      (book/order_map.*)
  ├─ pool        OrderEntry[max_orders] + LIFO free list (last freed slot = still in cache)
@@ -227,8 +227,9 @@ price → level: x = price − min_price; level = (x · magic) >> shift   (no di
 | D | `remove` | map erase, unlink prev/next, slot back on the free list; level empty → clear bit; was best → bitmap scan |
 | U | `replace` | remove old ref, add new ref at the **back**, same side |
 
-Each returns `BookUpdate{top_changed}`: true if the best level was touched or moved. A crossed or
-locked book is allowed (halts can do that).
+They return nothing for now. `BookUpdate{top_changed}` ("the best price, or its qty / count, may have
+changed", so the strategy only reruns when the top moved) comes back with #47. A crossed or locked
+book is allowed (halts can do that).
 
 **Minimal book = trusts every message.** Known ref, new ref unique, price in the window and on the
 tick, a free pool slot. Anything else is UB (unknown ref → null deref). Cut, tracked in #50:
@@ -244,8 +245,7 @@ bad-input checks + counters, the cold overflow store (off-window / off-tick pric
 - **One hot thread** runs every book plus the strategy: no locks, no padding against false sharing.
 
 **Example:** `E locate 1, ref 42, 30 shares` → `book(1)` = `table[1]` = 0 → `&m_books[0]` →
-`order_map.find(42)` = slot 17 → `pool[17]` has price $150.00 → level 15,000 → qty −30, remaining −30 →
-`top_changed` only if 15,000 is the best bid.
+`order_map.find(42)` = slot 17 → `pool[17]` has price $150.00 → level 15,000 → qty −30, remaining −30.
 
 **Gotchas:**
 - Not wired yet: the hot loop decodes but never calls the books (#47).

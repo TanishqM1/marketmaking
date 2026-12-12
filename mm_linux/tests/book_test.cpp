@@ -1,8 +1,8 @@
 /*
- * book_test: Book + TickDivider over plain cache-aligned arrays (no hugepage). Small configs,
+ * book_test: Book + PriceToLevel over plain cache-aligned arrays (no hugepage). Small configs,
  * valid messages only (the minimal book assumes them; #50 restores the checks).
  *
- *   TickDivider            ->  (x * magic) >> shift == x / tick, for many ticks and x up to 2^31
+ *   PriceToLevel           ->  (x * magic) >> shift == x / tick, for many ticks and x up to 2^31
  *   add                    ->  joins the back of its level: qty, count, head, tail, prev/next links
  *   best bid / ask         ->  move on better adds; jump gaps when the best empties, including
  *                              gaps over many empty bitmap words
@@ -11,7 +11,6 @@
  *   U                      ->  old ref removed, new ref at the BACK (same price too), side kept
  *   random 64-bit refs     ->  work like small ones (refs are only unique, not dense or increasing)
  *   free list              ->  the last freed slot is reused first
- *   top_changed            ->  only when the best price or its qty/count changes
  *   window                 ->  centred on close, close rounded to the tick, min clamps at 0,
  *                              bad config throws
  *   1M random ops          ->  matches a std::map + std::deque reference book (books cross too)
@@ -66,7 +65,7 @@ std::uint32_t slot_of(const Book& book, std::uint64_t ref)
 // the best level's index from its price, or NO_LEVEL if the side is empty.
 std::uint32_t best_level(const Book& book, Side side, std::uint32_t min_price = MIN_PRICE, std::uint32_t tick = TICK)
 {
-    Quote best = side == Side::Buy ? book.best_bid() : book.best_ask();
+    BestLevel best = side == Side::Buy ? book.best_bid() : book.best_ask();
     return best.count == 0 ? NO_LEVEL : (best.price - min_price) / tick;
 }
 
@@ -136,36 +135,36 @@ void add(Book& book, std::uint64_t ref, Side side, std::uint32_t level, std::uin
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
-// TickDivider
+// PriceToLevel
 
-TEST(TickDivider, MatchesPlainDivision)
+TEST(PriceToLevel, MatchesPlainDivision)
 {
     for (std::uint32_t tick : {1u, 3u, 7u, 50u, 100u, 10'000u, 65'537u, MAX_WINDOW - 1})
     {
-        TickDivider   divider{tick};
+        PriceToLevel  price_to_level{tick};
         std::uint64_t mismatches = 0;
         for (std::uint32_t x = 0; x < (1u << 22); ++x)
         {
-            mismatches += divider.divide(x) != x / tick;
+            mismatches += price_to_level.index(x) != x / tick;
         }
         for (std::uint32_t x = MAX_WINDOW - (1u << 20); x < MAX_WINDOW; ++x)
         {
-            mismatches += divider.divide(x) != x / tick;
+            mismatches += price_to_level.index(x) != x / tick;
         }
         std::mt19937 rng{tick};
         for (int i = 0; i < (1 << 20); ++i)
         {
             std::uint32_t x = rng() % MAX_WINDOW;
-            mismatches += divider.divide(x) != x / tick;
+            mismatches += price_to_level.index(x) != x / tick;
         }
         EXPECT_EQ(mismatches, 0u) << "tick " << tick;
     }
 }
 
-TEST(TickDivider, BadTickThrows)
+TEST(PriceToLevel, BadTickThrows)
 {
-    EXPECT_THROW(TickDivider{0}, std::invalid_argument);
-    EXPECT_THROW(TickDivider{MAX_WINDOW}, std::invalid_argument);
+    EXPECT_THROW(PriceToLevel{0}, std::invalid_argument);
+    EXPECT_THROW(PriceToLevel{MAX_WINDOW}, std::invalid_argument);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -255,7 +254,7 @@ TEST(Book, AddBuildsAFifoLevel)
     EXPECT_EQ(level.tail, slot_of(book, 3));
     EXPECT_EQ(walk(book, Side::Buy, 500), (Line{{1, 100}, {2, 200}, {3, 300}}));
 
-    Quote bid = book.best_bid();
+    BestLevel bid = book.best_bid();
     EXPECT_EQ(bid.price, price_at(500));
     EXPECT_EQ(bid.qty, 600u);
     EXPECT_EQ(bid.count, 3u);
@@ -267,16 +266,21 @@ TEST(Book, AddBuildsAFifoLevel)
 TEST(Book, BestMovesOnlyOnBetterOrEqualPrice)
 {
     Book book = make_book();
-    EXPECT_TRUE(book.add({.ref = 1, .shares = 100, .price = price_at(500), .side = Side::Buy}).top_changed);
-    EXPECT_TRUE(book.add({.ref = 2, .shares = 100, .price = price_at(501), .side = Side::Buy}).top_changed);
-    EXPECT_FALSE(book.add({.ref = 3, .shares = 100, .price = price_at(499), .side = Side::Buy}).top_changed);
-    EXPECT_TRUE(book.add({.ref = 4, .shares = 100, .price = price_at(501), .side = Side::Buy}).top_changed);
+    add(book, 1, Side::Buy, 500, 100);
+    EXPECT_EQ(best_level(book, Side::Buy), 500u);
+    add(book, 2, Side::Buy, 501, 100);
+    EXPECT_EQ(best_level(book, Side::Buy), 501u);
+    add(book, 3, Side::Buy, 499, 100);
+    EXPECT_EQ(best_level(book, Side::Buy), 501u);
+    add(book, 4, Side::Buy, 501, 100);
     EXPECT_EQ(best_level(book, Side::Buy), 501u);
     EXPECT_EQ(book.best_bid().qty, 200u);
 
-    EXPECT_TRUE(book.add({.ref = 5, .shares = 100, .price = price_at(520), .side = Side::Sell}).top_changed);
-    EXPECT_TRUE(book.add({.ref = 6, .shares = 100, .price = price_at(519), .side = Side::Sell}).top_changed);
-    EXPECT_FALSE(book.add({.ref = 7, .shares = 100, .price = price_at(525), .side = Side::Sell}).top_changed);
+    add(book, 5, Side::Sell, 520, 100);
+    EXPECT_EQ(best_level(book, Side::Sell), 520u);
+    add(book, 6, Side::Sell, 519, 100);
+    EXPECT_EQ(best_level(book, Side::Sell), 519u);
+    add(book, 7, Side::Sell, 525, 100);
     EXPECT_EQ(best_level(book, Side::Sell), 519u);
     EXPECT_EQ(book.best_ask().price, price_at(519));
 }
@@ -300,7 +304,7 @@ TEST(Book, CancelKeepsTimePriority)
     add(book, 2, Side::Buy, 500, 200);
     add(book, 3, Side::Buy, 500, 300);
 
-    EXPECT_TRUE(book.reduce(2, 50).top_changed);
+    book.reduce(2, 50);
     EXPECT_EQ(walk(book, Side::Buy, 500), (Line{{1, 100}, {2, 150}, {3, 300}}));
     EXPECT_EQ(book.level(Side::Buy, 500).qty, 550u);
     EXPECT_EQ(book.level(Side::Buy, 500).count, 3u);
@@ -340,7 +344,7 @@ TEST(Book, DeleteFromMiddleHeadTail)
     EXPECT_EQ(book.level(Side::Buy, 500).qty, 60u);
 
     book.remove(2);
-    EXPECT_TRUE(book.remove(4).top_changed);
+    book.remove(4);
     const Level& level = book.level(Side::Buy, 500);
     EXPECT_EQ(level.qty, 0u);
     EXPECT_EQ(level.count, 0u);
@@ -360,7 +364,7 @@ TEST(Book, ReplaceAtSamePriceGoesToTheBack)
     add(book, 2, Side::Buy, 500, 200);
     add(book, 3, Side::Buy, 500, 300);
 
-    EXPECT_TRUE(book.replace({.old_ref = 1, .new_ref = 10, .shares = 100, .price = price_at(500)}).top_changed);
+    book.replace({.old_ref = 1, .new_ref = 10, .shares = 100, .price = price_at(500)});
     EXPECT_EQ(book.order(1), nullptr);
     EXPECT_EQ(walk(book, Side::Buy, 500), (Line{{2, 200}, {3, 300}, {10, 100}}));
     EXPECT_EQ((*book.order(10)).side, Side::Buy);
@@ -394,7 +398,7 @@ TEST(Book, BestBidJumpsGaps)
     std::vector<std::uint32_t> expected{300, 64, 63, 0, NO_LEVEL};
     for (std::uint64_t ref = 1; ref <= 5; ++ref)
     {
-        EXPECT_TRUE(book.remove(ref).top_changed);
+        book.remove(ref);
         EXPECT_EQ(best_level(book, Side::Buy), expected[ref - 1]) << "after removing ref " << ref;
     }
 }
@@ -448,21 +452,6 @@ TEST(Book, SearchCrossesFarGaps)
         book.remove(200 + i);
     }
     EXPECT_EQ(best_level(book, Side::Sell, WIDE_MIN, 1), NO_LEVEL);
-}
-
-TEST(Book, TopChangedOnlyAtTheBest)
-{
-    Book book = make_book();
-    add(book, 1, Side::Buy, 500, 100);
-    add(book, 2, Side::Buy, 490, 100);
-    add(book, 3, Side::Buy, 490, 100);
-    add(book, 4, Side::Sell, 520, 100);
-
-    EXPECT_FALSE(book.reduce(2, 10).top_changed);
-    EXPECT_FALSE(book.remove(2).top_changed);
-    EXPECT_FALSE(book.replace({.old_ref = 3, .new_ref = 30, .shares = 10, .price = price_at(480)}).top_changed);
-    EXPECT_TRUE(book.reduce(1, 10).top_changed);
-    EXPECT_TRUE(book.reduce(4, 10).top_changed);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -561,7 +550,7 @@ class ReferenceBook
         }
     }
 
-    Quote best(Side side) const
+    BestLevel best(Side side) const
     {
         const auto& levels = sides[static_cast<std::size_t>(side)];
         if (levels.empty())
@@ -576,7 +565,7 @@ class ReferenceBook
     std::map<std::uint32_t, RefLevel>           sides[2];
 };
 
-bool same(const Quote& a, const Quote& b)
+bool same(const BestLevel& a, const BestLevel& b)
 {
     return a.count == b.count && (a.count == 0 || (a.price == b.price && a.qty == b.qty));
 }
@@ -667,9 +656,6 @@ TEST(Book, MatchesReferenceOverRandomOps)
     constexpr int OPS = 1'000'000;
     for (int op = 0; op < OPS; ++op)
     {
-        Quote         bid_before = reference.best(Side::Buy);
-        Quote         ask_before = reference.best(Side::Sell);
-        BookUpdate    update{false};
         std::uint32_t roll = live.empty() ? 0 : uniform(0, 99);
 
         if (roll < 35 && live.size() < 60'000)
@@ -678,7 +664,7 @@ TEST(Book, MatchesReferenceOverRandomOps)
             std::uint32_t price  = random_price(side);
             std::uint32_t shares = uniform(1, 1000);
             std::uint64_t ref    = new_ref();
-            update               = book.add({.ref = ref, .shares = shares, .price = price, .side = side});
+            book.add({.ref = ref, .shares = shares, .price = price, .side = side});
             reference.add(ref, shares, price, side);
             track(ref);
         }
@@ -686,14 +672,14 @@ TEST(Book, MatchesReferenceOverRandomOps)
         {
             std::uint64_t ref    = live[rng() % live.size()];
             std::uint32_t shares = uniform(1, reference.orders.at(ref).remaining + 10);
-            update               = book.reduce(ref, shares);
+            book.reduce(ref, shares);
             reference.reduce(ref, shares);
             sync_live(ref);
         }
         else if (roll < 78)
         {
             std::uint64_t ref = live[rng() % live.size()];
-            update            = book.remove(ref);
+            book.remove(ref);
             reference.remove(ref);
             untrack(ref);
         }
@@ -704,7 +690,7 @@ TEST(Book, MatchesReferenceOverRandomOps)
             std::uint32_t price   = random_price(side);
             std::uint32_t shares  = uniform(1, 1000);
             std::uint64_t ref     = new_ref();
-            update = book.replace({.old_ref = old_ref, .new_ref = ref, .shares = shares, .price = price});
+            book.replace({.old_ref = old_ref, .new_ref = ref, .shares = shares, .price = price});
             reference.remove(old_ref);
             untrack(old_ref);
             reference.add(ref, shares, price, side);
@@ -721,19 +707,15 @@ TEST(Book, MatchesReferenceOverRandomOps)
             const RefLevel& best   = side == Side::Buy ? (*levels.rbegin()).second : (*levels.begin()).second;
             std::uint64_t   ref    = best.line.front();
             std::uint32_t   shares = uniform(1, reference.orders.at(ref).remaining);
-            update                 = book.reduce(ref, shares);
+            book.reduce(ref, shares);
             reference.reduce(ref, shares);
             sync_live(ref);
         }
 
-        Quote bid_after = reference.best(Side::Buy);
-        Quote ask_after = reference.best(Side::Sell);
+        BestLevel bid_after = reference.best(Side::Buy);
+        BestLevel ask_after = reference.best(Side::Sell);
         ASSERT_TRUE(same(book.best_bid(), bid_after)) << "op " << op;
         ASSERT_TRUE(same(book.best_ask(), ask_after)) << "op " << op;
-        if (!same(bid_before, bid_after) || !same(ask_before, ask_after))
-        {
-            ASSERT_TRUE(update.top_changed) << "op " << op << ": top moved but top_changed was false";
-        }
         if (op % 10'000 == 0)
         {
             expect_same_book(book, reference);
