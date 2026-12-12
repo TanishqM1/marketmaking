@@ -58,8 +58,8 @@ Book make_book(const StockConfig& stock = STOCK)
 
 std::uint32_t slot_of(const Book& book, std::uint64_t ref)
 {
-    const OrderEntry* order = book.order(ref);
-    return order == nullptr ? NO_SLOT : static_cast<std::uint32_t>(order - &book.entry(0));
+    const OrderRecordEntry* order = book.order(ref);
+    return order == nullptr ? NO_SLOT : static_cast<std::uint32_t>(order - &book.record(0));
 }
 
 // the best level's index from its price, or NO_LEVEL if the side is empty.
@@ -106,11 +106,11 @@ Line walk(const Book& book, Side side, std::uint32_t index, const SlotRefs& by_s
     };
     Line                       forward;
     std::vector<std::uint64_t> backward;
-    for (std::uint32_t slot = level.head; slot != NO_SLOT; slot = book.entry(slot).next)
+    for (std::uint32_t slot = level.head; slot != NO_SLOT; slot = book.record(slot).next)
     {
-        forward.push_back({ref_of(slot), book.entry(slot).remaining});
+        forward.push_back({ref_of(slot), book.record(slot).remaining});
     }
-    for (std::uint32_t slot = level.tail; slot != NO_SLOT; slot = book.entry(slot).prev)
+    for (std::uint32_t slot = level.tail; slot != NO_SLOT; slot = book.record(slot).prev)
     {
         backward.push_back(ref_of(slot));
     }
@@ -172,9 +172,9 @@ TEST(PriceToLevel, BadTickThrows)
 
 TEST(Book, StructsAre16Bytes)
 {
-    EXPECT_EQ(sizeof(OrderEntry), 16u);
+    EXPECT_EQ(sizeof(OrderRecordEntry), 16u);
     EXPECT_EQ(sizeof(Level), 16u);
-    EXPECT_EQ(sizeof(MapEntry), 16u);
+    EXPECT_EQ(sizeof(OrderMapEntry), 16u);
 }
 
 TEST(Book, WindowIsCenteredOnClose)

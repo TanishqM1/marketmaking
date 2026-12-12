@@ -196,7 +196,7 @@ maps. ⚠️ the pre-touch is implicit (the zero-fill); firms make it explicit w
 
 ### Q: the architecture of book + map (mm_linux, minimal book, 2026-12-11)
 The section above is the old_m4 design. In mm_linux, `Market` holds only the locate table and the
-books. Each `Book` owns its own order store (order map + pool), price ladder and bitmaps, all carved
+books. Each `Book` owns its own order map + order records, price ladder and bitmaps, all carved
 from the hugepage once at startup and never grown. Designed for real ITCH data: refs are only unique
 per day (the spec dropped "increasing" on 2009-02-03), so a hash map, not `orders[ref]`.
 ```
@@ -205,26 +205,54 @@ Market (book/market.*)
  └─ m_books            [ Book 0 | Book 1 | ... ]   one per traded stock, cache-line aligned
 
 Book (book/book.*), one per stock, sized from its StockConfig {locate, close, tick, levels, max_orders}:
- ├─ hot fields  best[bid, ask] (ladder index), free-list head, min_price, PriceToLevel
- ├─ OrderMap    ref (u64) → pool slot. Fibonacci hash, linear probe, backward-shift delete,
- │              capacity = pow2 ≥ 2 × max_orders → load ≤ 0.5      (book/order_map.*)
- ├─ pool        OrderEntry[max_orders] + LIFO free list (last freed slot = still in cache)
- ├─ ladder      Level[L] per side, window [min_price, min_price + L·tick) centred on close (≈ 0 – 2×close)
- └─ bitmaps     per side: 1 bit per level (one level; scanned a word at a time)
+ ├─ m_ref_to_slot      order map: ref (u64) → slot. Fibonacci hash, linear probe, backward-shift delete,
+ │                     capacity = pow2 ≥ 2 × max_orders → load ≤ 0.5      (book/order_map.*)
+ ├─ m_orders           order records: OrderEntry[max_orders], one slot per live order
+ ├─ m_next_free_slot   head of the free chain (empty slots, LIFO)
+ ├─ m_levels           price ladder: Level[L] per side, window [level_zero_price, + L·tick) ≈ 0 – 2×close
+ ├─ m_nonempty_levels  per side: 1 bit per level (does it hold orders?), scanned a word at a time
+ └─ m_best_level       cached best level per side, so best_bid() / best_ask() = one read
 
 MapEntry   (16 B): ref u64 | slot u32 | pad
 OrderEntry (16 B): remaining:31 side:1 | price | prev slot | next slot
 Level      (16 B): qty | count | head slot | tail slot
 
 level FIFO (time priority):  head → [slot 7: 100] ⇄ [slot 2: 200] ⇄ [slot 9: 50] ← tail
-price → level: x = price − min_price; level = (x · magic) >> shift   (no divide)
+price → level: x = price − level_zero_price; level = (x · magic) >> shift   (no divide)
 ```
+
+**Three parts, three questions.** "Order book" = the whole `Book`.
+
+| Part | Member | Holds | Answers |
+|---|---|---|---|
+| order map | `m_ref_to_slot` | ref → slot, nothing else | where is order 12345? |
+| order records | `m_orders` | shares left, side, price, prev / next in line | what is this order? |
+| price ladder | `m_levels` + bitmap + best | per price: total qty, order count, first / last in line | what rests at $10.00? |
+
+**Why map and records are split:** backward-shift delete *moves* map entries. Orders point at each
+other by slot (prev / next = place in line), so they must never move. The map only stores slot
+numbers, so it can shuffle freely. Refs are huge (e.g. 9,837,201,554), so they can't index a small
+array directly: the map translates ref → small slot.
+
+**Free chain** = singly linked list of the empty slots, threaded through their own `next` field
+(intrusive: no extra memory; slot numbers not pointers, so `OrderEntry` stays 16 B). Startup chains
+every slot 0 → 1 → … → NO_SLOT. `add` pops the head, `remove` pushes the freed slot back on the head.
+Every empty slot is on it exactly once, so nothing is lost or handed out twice. Freed slots aren't
+zeroed (the next add overwrites them). Not lazy deletion: no tombstones, no cleanup sweep.
+```
+start: 0 → 1 → 2 → 3   add A (slot 0): 1 → 2 → 3   remove A: 0 → 2 → 3   add C: reuses slot 0
+```
+
+**Best + bitmap:** the strategy reads the best bid / ask after nearly every message, so it's cached.
+`add` can only improve it (`becomes_best`: at or better than the cached best → take it). `remove` can only
+worsen it (`was_best` and the level emptied → bitmap scan for the next non-empty level, 64 per word).
+The bitmap bit is set when a level's `count` goes 0 → 1 and cleared when it goes back to 0.
 
 | ITCH | Book call | what happens |
 |---|---|---|
-| A / F | `add` | map insert, take a pool slot, append at the level's tail, set its bit, maybe move best |
-| E / C / X | `reduce` | shrink in place (keeps its place in line); all shares gone → remove |
-| D | `remove` | map erase, unlink prev/next, slot back on the free list; level empty → clear bit; was best → bitmap scan |
+| A / F | `add` | map insert, pop a free slot, append at the level's tail, set its bit if new, maybe move best |
+| E / C / X | `reduce` | shrink `remaining` + the level's qty in place (keeps its place in line); all shares gone → remove |
+| D | `remove` | map erase, unlink prev/next, slot back on the free chain; level empty → clear bit; was best → bitmap scan |
 | U | `replace` | remove old ref, add new ref at the **back**, same side |
 
 They return nothing for now. `BookUpdate{top_changed}` ("the best price, or its qty / count, may have
@@ -232,20 +260,21 @@ changed", so the strategy only reruns when the top moved) comes back with #47. A
 book is allowed (halts can do that).
 
 **Minimal book = trusts every message.** Known ref, new ref unique, price in the window and on the
-tick, a free pool slot. Anything else is UB (unknown ref → null deref). Cut, tracked in #50:
+tick, a free slot. Anything else is UB (unknown ref → `find` returns null → `(*found).slot` crashes).
+A firm checks, counts and skips; it never crashes. Cut, tracked in #50:
 bad-input checks + counters, the cold overflow store (off-window / off-tick prices), `clear()`,
 `crossed()`, the two-level bitmap.
 
 **Why this shape (what a firm optimises):**
 - **Real data first.** Refs aren't promised dense or increasing, so a hash map, not `orders[ref]`.
-- **Size to what we trade.** The order map + pool scale with *our* stock's live orders, not the whole
+- **Size to what we trade.** The order map + records scale with *our* stock's live orders, not the whole
   market's refs, so the hot set stays small. Freed slots are reused first, while still cached.
-- **Count dependent loads.** E = `book(locate)` → order map probe → pool entry → level. One more load
+- **Count dependent loads.** E = `book(locate)` → order map probe → order record → level. One more load
   than the flat array; ⚠️ the p99 cost is unmeasured (#49 benchmarks it, incl. price + side in the pad).
 - **One hot thread** runs every book plus the strategy: no locks, no padding against false sharing.
 
 **Example:** `E locate 1, ref 42, 30 shares` → `book(1)` = `table[1]` = 0 → `&m_books[0]` →
-`order_map.find(42)` = slot 17 → `pool[17]` has price $150.00 → level 15,000 → qty −30, remaining −30.
+`m_ref_to_slot.find(42)` = slot 17 → `m_orders[17]` has price $150.00 → level 15,000 → qty −30, remaining −30.
 
 **Gotchas:**
 - Not wired yet: the hot loop decodes but never calls the books (#47).

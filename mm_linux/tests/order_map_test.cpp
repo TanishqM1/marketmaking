@@ -30,9 +30,9 @@ namespace
 {
 alignas(kCacheLine) std::byte g_memory[1 << 20];
 
-const MapEntry* entry_at(std::size_t index)
+const OrderMapEntry* entry_at(std::size_t index)
 {
-    return reinterpret_cast<const MapEntry*>(g_memory) + index;
+    return reinterpret_cast<const OrderMapEntry*>(g_memory) + index;
 }
 
 // the first `count` refs (from `start` up) whose home in `map` is `target`.
@@ -53,7 +53,7 @@ std::vector<std::uint64_t> refs_with_home(const OrderMap& map, std::size_t targe
 
 TEST(OrderMap, EntryIs16Bytes)
 {
-    EXPECT_EQ(sizeof(MapEntry), 16u);
+    EXPECT_EQ(sizeof(OrderMapEntry), 16u);
     EXPECT_EQ(OrderMap::bytes_required(1024), 1024u * 16u);
 }
 
@@ -66,9 +66,9 @@ TEST(OrderMap, InsertFindRoundTrip)
     EXPECT_EQ(map.size(), 3u);
 
     ASSERT_NE(map.find(42), nullptr);
-    EXPECT_EQ((*map.find(42)).slot, 7u);
-    EXPECT_EQ((*map.find(0)).slot, 8u);
-    EXPECT_EQ((*map.find(~std::uint64_t{0})).slot, 9u);
+    EXPECT_EQ((*map.find(42)).record_slot, 7u);
+    EXPECT_EQ((*map.find(0)).record_slot, 8u);
+    EXPECT_EQ((*map.find(~std::uint64_t{0})).record_slot, 9u);
     EXPECT_EQ(map.find(43), nullptr);
 }
 
@@ -77,7 +77,7 @@ TEST(OrderMap, DuplicateInsertFails)
     OrderMap map{g_memory, 1024};
     EXPECT_TRUE(map.insert(42, 7));
     EXPECT_FALSE(map.insert(42, 8));
-    EXPECT_EQ((*map.find(42)).slot, 7u);
+    EXPECT_EQ((*map.find(42)).record_slot, 7u);
     EXPECT_EQ(map.size(), 1u);
 }
 
@@ -94,7 +94,7 @@ TEST(OrderMap, SameHomeProbesForwardAndWraps)
     EXPECT_EQ((*entry_at(1)).ref, refs[2]);
     for (std::uint32_t i = 0; i < refs.size(); ++i)
     {
-        EXPECT_EQ((*map.find(refs[i])).slot, i);
+        EXPECT_EQ((*map.find(refs[i])).record_slot, i);
     }
 }
 
@@ -112,10 +112,10 @@ TEST(OrderMap, EraseBackwardShifts)
     map.erase(map.find(a));
     EXPECT_EQ((*entry_at(3)).ref, c);
     EXPECT_EQ((*entry_at(4)).ref, b);
-    EXPECT_EQ((*entry_at(5)).slot, NO_SLOT);
+    EXPECT_EQ((*entry_at(5)).record_slot, NO_SLOT);
     EXPECT_EQ(map.find(a), nullptr);
-    EXPECT_EQ((*map.find(b)).slot, 2u);
-    EXPECT_EQ((*map.find(c)).slot, 3u);
+    EXPECT_EQ((*map.find(b)).record_slot, 2u);
+    EXPECT_EQ((*map.find(c)).record_slot, 3u);
     EXPECT_EQ(map.size(), 2u);
 }
 
@@ -129,7 +129,7 @@ TEST(OrderMap, FullAtCapacityMinusOne)
     EXPECT_FALSE(map.insert(5000, 99));
     map.erase(map.find(1000));
     EXPECT_TRUE(map.insert(5000, 99));
-    EXPECT_EQ((*map.find(5000)).slot, 99u);
+    EXPECT_EQ((*map.find(5000)).record_slot, 99u);
 }
 
 TEST(OrderMap, RealDataRefPatternsSpread)
@@ -170,11 +170,11 @@ TEST(OrderMap, MatchesUnorderedMapOverRandomOps)
         }
         else
         {
-            std::size_t   at  = rng() % live.size();
-            std::uint64_t ref = live[at];
-            MapEntry*   hit = map.find(ref);
+            std::size_t    at  = rng() % live.size();
+            std::uint64_t  ref = live[at];
+            OrderMapEntry* hit = map.find(ref);
             ASSERT_NE(hit, nullptr) << "op " << op;
-            ASSERT_EQ((*hit).slot, reference.at(ref));
+            ASSERT_EQ((*hit).record_slot, reference.at(ref));
             map.erase(hit);
             reference.erase(ref);
             live[at] = live.back();
@@ -187,7 +187,7 @@ TEST(OrderMap, MatchesUnorderedMapOverRandomOps)
             for (const auto& [ref, slot] : reference)
             {
                 ASSERT_NE(map.find(ref), nullptr);
-                ASSERT_EQ((*map.find(ref)).slot, slot);
+                ASSERT_EQ((*map.find(ref)).record_slot, slot);
             }
         }
     }
@@ -204,14 +204,14 @@ TEST(OrderMap, ClearEmptiesAndStaysUsable)
     EXPECT_EQ(map.size(), 0u);
     EXPECT_EQ(map.find(7919), nullptr);
     EXPECT_TRUE(map.insert(7919, 3));
-    EXPECT_EQ((*map.find(7919)).slot, 3u);
+    EXPECT_EQ((*map.find(7919)).record_slot, 3u);
 }
 
 TEST(OrderMap, BadSetupThrows)
 {
     EXPECT_THROW(static_cast<void>(OrderMap::bytes_required(0)), std::invalid_argument);
     EXPECT_THROW(static_cast<void>(OrderMap::bytes_required(1000)), std::invalid_argument);
-    EXPECT_THROW(static_cast<void>(OrderMap::bytes_required(kCacheLine / sizeof(MapEntry) / 2)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(OrderMap::bytes_required(kCacheLine / sizeof(OrderMapEntry) / 2)), std::invalid_argument);
     EXPECT_THROW(static_cast<void>(OrderMap::bytes_required(std::size_t{1} << 62)), std::invalid_argument);
 
     std::span<std::byte> memory{g_memory};

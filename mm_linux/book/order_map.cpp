@@ -31,15 +31,15 @@ std::size_t OrderMap::bytes_required(std::size_t capacity)
     {
         throw std::invalid_argument("order map capacity must be a power of two >= 2");
     }
-    if (capacity > std::numeric_limits<std::size_t>::max() / sizeof(MapEntry))
+    if (capacity > std::numeric_limits<std::size_t>::max() / sizeof(OrderMapEntry))
     {
         throw std::invalid_argument("order map capacity is too large");
     }
-    if ((capacity * sizeof(MapEntry)) % kCacheLine != 0)
+    if ((capacity * sizeof(OrderMapEntry)) % kCacheLine != 0)
     {
         throw std::invalid_argument("order map capacity * 16 B must be whole cache lines");
     }
-    return capacity * sizeof(MapEntry);
+    return capacity * sizeof(OrderMapEntry);
 }
 
 OrderMap::OrderMap(std::span<std::byte> memory, std::size_t capacity)
@@ -56,10 +56,10 @@ OrderMap::OrderMap(std::span<std::byte> memory, std::size_t capacity)
     {
         throw std::invalid_argument("order map memory is smaller than bytes_required()");
     }
-    m_entries = reinterpret_cast<MapEntry*>(memory.data());
+    m_entries = reinterpret_cast<OrderMapEntry*>(memory.data());
     for (std::size_t i = 0; i < capacity; ++i)
     {
-        std::construct_at(m_entries + i, MapEntry{.ref = 0, .slot = NO_SLOT, .pad = 0});
+        std::construct_at(m_entries + i, OrderMapEntry{.ref = 0, .record_slot = NO_SLOT, .pad = 0});
     }
 }
 
@@ -67,7 +67,7 @@ void OrderMap::clear() noexcept
 {
     for (std::size_t i = 0; i < m_capacity; ++i)
     {
-        m_entries[i] = MapEntry{.ref = 0, .slot = NO_SLOT, .pad = 0};
+        m_entries[i] = OrderMapEntry{.ref = 0, .record_slot = NO_SLOT, .pad = 0};
     }
     m_count = 0;
 }
