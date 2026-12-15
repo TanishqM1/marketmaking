@@ -283,6 +283,40 @@ bad-input checks + counters, the cold overflow store (off-window / off-tick pric
 
 See also: [data_structures.md](data_structures.md), our 4 options for ref → order.
 
+### Q: this whole word logic i dont know how it works (the book's bitmap)
+The book keeps one bit per price level per side (1 = has orders). The bits are packed 64 to a
+`uint64_t` ("word"), so the CPU can check 64 prices at once. It's used for one thing: finding the
+next best price when the best level empties.
+
+```
+word 0 = levels 0–63, word 1 = levels 64–127, ...
+level L → word L / 64 (L >> 6), bit L % 64 (L & 63)        level 100 = word 1, bit 36
+mark_nonempty: word |= 1 << bit        mark_empty: word &= ~(1 << bit)
+m_bitmap_words = levels / 64            (131,072 levels → 2,048 words = 16 KB per side)
+```
+
+Next best **bid** (`highest_nonempty_at_or_below(from)`, from = the old best):
+1. go to `from`'s word, zero the bits above `from` (higher prices aren't candidates).
+2. word == 0 → all 64 empty → step **down** a word. Out of words → `NO_LEVEL` (no bids left).
+3. first non-zero word: `countl_zero` (zeros above the highest 1, one instruction: `clz` / `lzcnt`,
+   ~1–3 cycles) → highest 1 = bit `63 − count`. Answer = `word × 64 + bit`.
+
+**Ask** = mirror image: keep bits at or above `from`, step **up**, `countr_zero` → lowest 1.
+
+**Why a firm does it:** 16 KB per side stays in L1; a gap of 640 empty prices = ~10 steps, not
+640. It's a linear search over words, not SIMD: one normal 64-bit register (bit-parallelism).
+
+**Example:** from = 100, bids at 98 and 50 → word 1 trimmed to levels 64–100 has bit 34 → 64 + 34
+= **98**. Without 98: word 1 = 0 → word 0 → bit 50 → **50**.
+
+**Gotcha:** the loop has no upper bound. A nearly empty side can walk all 2,048 words = p99 tail.
+Fix: a second small bitmap of non-zero words (two-level bitmap, #50).
+
+> ⚠️ verify: the cycle counts are from instruction tables (Agner Fog), not measured; on x86 `lzcnt`
+> needs `-march=native` / `-mlzcnt`, otherwise the compiler emits `bsr` + a zero check.
+
+See also: [data_structures.md](data_structures.md) — the order map's hashing and probing.
+
 ### Startup: config + R messages → books
 `app/startup.*` + `app/main.cpp`. Everything before the hot loop. It runs once, before trading, so
 it may allocate, throw, and use `std::map`. The hot path only ever touches `locate_to_book`,

@@ -148,3 +148,6 @@ miss is in flight — hides part of the one unavoidable miss.
 
 See also: [decisions.md](decisions.md) — inline vs index+pool, per-book vs shared maps, the
 best-bid/ask bitmap; [hardware.md](hardware.md) — cache lines, TLB.
+
+
+See also: [hft_systems.md](hft_systems.md) — the book's bitmap ("word logic"): how the next best price is found.
