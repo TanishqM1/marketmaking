@@ -8,7 +8,7 @@
  *        +-- allocate_memory(N x sizeof(Book)) for the books (Book is cache-line aligned)
  *        +-- for each stock i:
  *               locate already listed .................... throw invalid_argument
- *               allocate_memory(bytes_required(stock)) for its order map, pool, levels
+ *               allocate_memory(book_bytes_required(stock)) for its order map, pool, levels
  *               and bitmaps; construct_at(books + i, ...), locate -> i
  *
  * Book is trivially destructible (it only points into the hugepage), so nothing
@@ -51,7 +51,7 @@ Market::Market(memory::HugepageAllocator& allocator, std::span<const StockConfig
         {
             throw std::invalid_argument("locate " + std::to_string(stock.locate) + " is listed twice");
         }
-        std::construct_at(books + i, allocator.allocate_memory(Book::bytes_required(stock)), stock);
+        std::construct_at(books + i, allocator.allocate_memory(Book::book_bytes_required(stock)), stock);
         m_locate_to_index[stock.locate] = static_cast<std::uint16_t>(i);
     }
     m_books = {books, stocks.size()};

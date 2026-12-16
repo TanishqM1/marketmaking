@@ -14,7 +14,7 @@
  *   m_books            [ book 0 | book 1 | book 2 ]   the Book objects, carved from the hugepage:
  *                                                      a fixed array, built once, nothing can grow it
  *                        each book's order map, order pool, levels and bitmaps are carved
- *                        from the hugepage too, sized per stock (Book::bytes_required(stock))
+ *                        from the hugepage too, sized per stock (Book::book_bytes_required(stock))
  *
  *   StockConfig { locate, close_price, tick, levels, max_orders }: one per traded stock.
  *

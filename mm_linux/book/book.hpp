@@ -142,7 +142,7 @@ class PriceToLevel
 class alignas(kCacheLine) Book
 {
   public:
-    [[nodiscard]] static std::size_t bytes_required(const StockConfig& stock);
+    [[nodiscard]] static std::size_t book_bytes_required(const StockConfig& stock);
 
     // contstructor
     Book(std::span<std::byte> memory, const StockConfig& stock);

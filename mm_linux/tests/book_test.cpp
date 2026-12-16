@@ -230,11 +230,11 @@ TEST(Book, BadConfigThrows)
     // window would run past the largest uint32 price
     EXPECT_THROW(make_book(bad([](StockConfig& s) { s.close_price = 0xFFFF'FF00; })), std::invalid_argument);
     EXPECT_THROW(make_book(bad([](StockConfig& s) { s.max_orders = 0; })), std::invalid_argument);
-    EXPECT_THROW(static_cast<void>(Book::bytes_required(bad([](StockConfig& s) { s.max_orders = NO_SLOT; }))), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(Book::book_bytes_required(bad([](StockConfig& s) { s.max_orders = NO_SLOT; }))), std::invalid_argument);
 
     std::span<std::byte> memory{g_memory};
     EXPECT_THROW((Book{memory.subspan(8), STOCK}), std::invalid_argument);
-    EXPECT_THROW((Book{memory.first(Book::bytes_required(STOCK) - kCacheLine), STOCK}), std::invalid_argument);
+    EXPECT_THROW((Book{memory.first(Book::book_bytes_required(STOCK) - kCacheLine), STOCK}), std::invalid_argument);
 }
 
 // ---------------------------------------------------------------------------------------------
