@@ -76,8 +76,7 @@ int main()
         [[maybe_unused]] mm::ring::PacketRing ring{
             allocator.allocate_memory(mm::ring::PacketRing::bytes_required(mm::RING_SLOTS, mm::SLOT_SIZE)), mm::RING_SLOTS,
             mm::SLOT_SIZE};
-        // TODO(#47): remove [[maybe_unused]] once the hot loop drives the books.
-        [[maybe_unused]] mm::book::Market market{allocator, mm::STOCKS};
+        mm::book::Market market{allocator, mm::STOCKS};
         mm::input::UDP_Receiver input{mm::INPUT_PORT};
 
         while (true)
@@ -91,7 +90,7 @@ int main()
             // do something with packet?
             // TODO: count failed packets instead of ignoring them.
             // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] bool parsed = mm::itch::process_packet(packet);
+            [[maybe_unused]] bool parsed = mm::itch::process_packet(packet, market);
         }
     }
     catch (const std::exception& e)

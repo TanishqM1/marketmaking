@@ -19,6 +19,7 @@ target_include_directories(input PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_library(itch itch/itch.cpp)
 target_include_directories(itch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(itch PUBLIC book)
 
 add_library(memory memory/memory.cpp)
 target_include_directories(memory PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

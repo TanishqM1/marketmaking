@@ -11,11 +11,16 @@
  *   repeat count times:
  *       < 2 bytes left for the length ............. false
  *       message_length == 0 or > bytes left ....... false
- *       process_message(next `message_length` bytes)
+ *       process_message(next `message_length` bytes, market)
  *           known type, wrong length .............. false
- *           known type ............................ decode -> TODO: book
+ *           A/F/E/C/X/D/U, locate not traded ...... skipped (body not decoded)
+ *           A/F/E/C/X/D/U, traded ................. decode -> add / reduce / remove / replace
+ *           R / S / H ............................. decode -> TODO (locates #46, session, halts)
  *           anything else ......................... skipped
  *   bytes left over after count messages ......... false
+ *
+ * The minimal book trusts every message: a ref it doesn't know (we joined mid-day, a gap, a
+ * stray packet) is a null dereference. TODO(#50): check, count and skip instead.
  *
  * The decoders assume the length was already checked; only process_message and
  * tests call them.
@@ -24,7 +29,19 @@
 
 namespace mm::itch
 {
-bool process_packet(std::span<const std::byte> packet) noexcept
+namespace
+{
+book::Side to_book_side(Side side) noexcept
+{
+    if (side == Side::Buy)
+    {
+        return book::Side::Buy;
+    }
+    return book::Side::Sell;
+}
+} // namespace
+
+bool process_packet(std::span<const std::byte> packet, book::Market& market) noexcept
 {
     // packet too small (cannot contain a valid header, which is 20 bytes)
     if (packet.size() < MoldHeaderOffsets::size) [[unlikely]]
@@ -66,7 +83,7 @@ bool process_packet(std::span<const std::byte> packet) noexcept
         }
 
         // return if process_message returns false (default error return type).
-        if (!detail::process_message(packet.subspan(offset, message_length))) [[unlikely]]
+        if (!detail::process_message(packet.subspan(offset, message_length), market)) [[unlikely]]
         {
             return false;
         }
@@ -85,7 +102,7 @@ bool process_packet(std::span<const std::byte> packet) noexcept
 
 namespace detail
 {
-bool process_message(std::span<const std::byte> message) noexcept
+bool process_message(std::span<const std::byte> message, book::Market& market) noexcept
 {
     // pointer to start of message we are reading.
     const std::byte* data = message.data();
@@ -99,11 +116,17 @@ bool process_message(std::span<const std::byte> message) noexcept
             {
                 return false;
             }
-            // maybe_unused just stops compiler warnings for unused variables. (TODO)
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields header = decode_message_header(data);
-            [[maybe_unused]] AddOrderFields      fields = decode_add_order(data);
-            // TODO: book add (header.stock_locate, fields).
+            MessageHeaderFields header = decode_message_header(data);
+            book::Book*         book   = market.book(header.stock_locate);
+            if (book == nullptr)
+            {
+                break;
+            }
+            AddOrderFields fields = decode_add_order(data);
+            (*book).add({.ref    = fields.order_ref,
+                         .shares = fields.shares,
+                         .price  = fields.price,
+                         .side   = to_book_side(fields.side)});
             break;
         }
         case AddOrderWithMpidOffsets::type:
@@ -112,10 +135,17 @@ bool process_message(std::span<const std::byte> message) noexcept
             {
                 return false;
             }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields    header = decode_message_header(data);
-            [[maybe_unused]] AddOrderWithMpidFields fields = decode_add_order(data);
-            // TODO: book add (header.stock_locate, fields).
+            MessageHeaderFields header = decode_message_header(data);
+            book::Book*         book   = market.book(header.stock_locate);
+            if (book == nullptr)
+            {
+                break;
+            }
+            AddOrderWithMpidFields fields = decode_add_order(data);
+            (*book).add({.ref    = fields.order_ref,
+                         .shares = fields.shares,
+                         .price  = fields.price,
+                         .side   = to_book_side(fields.side)});
             break;
         }
         case OrderExecutedOffsets::type:
@@ -124,10 +154,14 @@ bool process_message(std::span<const std::byte> message) noexcept
             {
                 return false;
             }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields header = decode_message_header(data);
-            [[maybe_unused]] OrderExecutedFields fields = decode_order_executed(data);
-            // TODO: book execute (header.stock_locate, fields).
+            MessageHeaderFields header = decode_message_header(data);
+            book::Book*         book   = market.book(header.stock_locate);
+            if (book == nullptr)
+            {
+                break;
+            }
+            OrderExecutedFields fields = decode_order_executed(data);
+            (*book).reduce(fields.order_ref, fields.executed_shares);
             break;
         }
         case OrderExecutedWithPriceOffsets::type:
@@ -136,11 +170,14 @@ bool process_message(std::span<const std::byte> message) noexcept
             {
                 return false;
             }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields          header = decode_message_header(data);
-            [[maybe_unused]] OrderExecutedWithPriceFields fields =
-                decode_order_executed_with_price(data);
-            // TODO: book execute (header.stock_locate, fields).
+            MessageHeaderFields header = decode_message_header(data);
+            book::Book*         book   = market.book(header.stock_locate);
+            if (book == nullptr)
+            {
+                break;
+            }
+            OrderExecutedWithPriceFields fields = decode_order_executed_with_price(data);
+            (*book).reduce(fields.order_ref, fields.executed_shares);
             break;
         }
         case OrderCancelOffsets::type:
@@ -149,10 +186,14 @@ bool process_message(std::span<const std::byte> message) noexcept
             {
                 return false;
             }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields header = decode_message_header(data);
-            [[maybe_unused]] OrderCancelFields   fields = decode_order_cancel(data);
-            // TODO: book cancel (header.stock_locate, fields).
+            MessageHeaderFields header = decode_message_header(data);
+            book::Book*         book   = market.book(header.stock_locate);
+            if (book == nullptr)
+            {
+                break;
+            }
+            OrderCancelFields fields = decode_order_cancel(data);
+            (*book).reduce(fields.order_ref, fields.cancelled_shares);
             break;
         }
         case OrderDeleteOffsets::type:
@@ -161,10 +202,14 @@ bool process_message(std::span<const std::byte> message) noexcept
             {
                 return false;
             }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields header = decode_message_header(data);
-            [[maybe_unused]] OrderDeleteFields   fields = decode_order_delete(data);
-            // TODO: book delete (header.stock_locate, fields).
+            MessageHeaderFields header = decode_message_header(data);
+            book::Book*         book   = market.book(header.stock_locate);
+            if (book == nullptr)
+            {
+                break;
+            }
+            OrderDeleteFields fields = decode_order_delete(data);
+            (*book).remove(fields.order_ref);
             break;
         }
         case OrderReplaceOffsets::type:
@@ -173,10 +218,17 @@ bool process_message(std::span<const std::byte> message) noexcept
             {
                 return false;
             }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields header = decode_message_header(data);
-            [[maybe_unused]] OrderReplaceFields  fields = decode_order_replace(data);
-            // TODO: book replace (header.stock_locate, fields).
+            MessageHeaderFields header = decode_message_header(data);
+            book::Book*         book   = market.book(header.stock_locate);
+            if (book == nullptr)
+            {
+                break;
+            }
+            OrderReplaceFields fields = decode_order_replace(data);
+            (*book).replace({.old_ref = fields.original_order_ref,
+                             .new_ref = fields.new_order_ref,
+                             .shares  = fields.shares,
+                             .price   = fields.price});
             break;
         }
         case StockDirectoryOffsets::type:

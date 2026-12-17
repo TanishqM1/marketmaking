@@ -9,6 +9,17 @@
  * by their framed length, so no length table is needed. Nothing here throws or
  * allocates; a bad packet makes it return false.
  *
+ * Order messages are applied to the stock's book through Market:
+ *
+ *   message --locate--> market.book(locate) --nullptr (not traded)--> skip, body never decoded
+ *                                 |
+ *                               Book*
+ *                                 v
+ *        A / F  ->  add(NewOrder)            'B' / 'S'  ->  book::Side
+ *        E / C / X  ->  reduce(ref, shares)  C reduces at the order's own price, not the trade price
+ *        D  ->  remove(ref)
+ *        U  ->  replace(ReplaceOrder)        new ref goes to the back of its level
+ *
  *   MoldUDP64 packet
  *   +-----------+---------+---------+-----+--------+-----+--------+----
  *   | session   | seq     | count   | len | msg 1  | len | msg 2  | ...
@@ -28,6 +39,8 @@
  * Fields structs hold the decoded values the book needs.
  */
 #pragma once
+
+#include "book/market.hpp"
 
 #include <array>
 #include <bit>
@@ -326,11 +339,27 @@ struct StockTradingActionFields
     TradingState        trading_state;
 };
 
-[[nodiscard]] bool process_packet(std::span<const std::byte> packet) noexcept;
+// TODO(#53): take a template Handler instead of Market&, so one decoder can drive the book, a
+// recorder or a test checker, and the decoder no longer depends on book/:
+//
+//   template <class Handler>
+//   bool process_packet(std::span<const std::byte> packet, Handler& handler) noexcept;
+//
+//   case AddOrderOffsets::type:   handler.on_add(header.stock_locate, decode_add_order(data));
+//
+//   struct BookHandler
+//   {
+//       book::Market& market;
+//       void on_add(std::uint16_t locate, const AddOrderFields& f) noexcept;   // market.book -> add
+//       // on_reduce, on_remove, on_replace, ...
+//   };
+
+// packet = ENTIRE payload, message = ONE ITCH message (header + messages).
+[[nodiscard]] bool process_packet(std::span<const std::byte> packet, book::Market& market) noexcept;
 
 namespace detail
 {
-[[nodiscard]] bool process_message(std::span<const std::byte> message) noexcept;
+[[nodiscard]] bool process_message(std::span<const std::byte> message, book::Market& market) noexcept;
 
 MoldHeaderFields             decode_mold_header(const std::byte* packet) noexcept;
 MessageHeaderFields          decode_message_header(const std::byte* message) noexcept;
