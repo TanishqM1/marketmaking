@@ -479,6 +479,18 @@ TEST(PacketToBook, ReplaceGivesNewRefAtTheBackOfTheLine)
     EXPECT_EQ(&book.record(level.tail), book.order(3));
 }
 
+TEST(PacketToBook, BadSideByteRejectsThePacket)
+{
+    TestMarket       traded{TRADED};
+    mm::book::Book& book = traded.book();
+
+    EXPECT_FALSE(process_packet(mold_packet(1, {add_order(1, 'X', 100, PRICE)}), traded.market));
+    EXPECT_FALSE(process_packet(mold_packet(2, {add_order_with_mpid(2, 'b', 100, PRICE)}), traded.market));
+    EXPECT_EQ(book.order_count(), 0u);
+    EXPECT_EQ(book.best_bid().count, 0u);
+    EXPECT_EQ(book.best_ask().count, 0u);
+}
+
 TEST(PacketToBook, UntradedLocateIsSkipped)
 {
     TestMarket       traded{TRADED};

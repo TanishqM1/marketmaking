@@ -14,8 +14,9 @@
  *       process_message(next `message_length` bytes, market)
  *           known type, wrong length .............. false
  *           A/F/E/C/X/D/U, locate not traded ...... skipped (body not decoded)
+ *           A/F, side byte not 'B' or 'S' ......... false
  *           A/F/E/C/X/D/U, traded ................. decode -> add / reduce / remove / replace
- *           R / S / H ............................. decode -> TODO (locates #46, session, halts)
+ *           R / S / H ............................. decode -> TODO (locates #46, session + halts #55)
  *           anything else ......................... skipped
  *   bytes left over after count messages ......... false
  *
@@ -31,13 +32,19 @@ namespace mm::itch
 {
 namespace
 {
-book::Side to_book_side(Side side) noexcept
+[[nodiscard]] bool to_book_side(Side side, book::Side& book_side) noexcept
 {
     if (side == Side::Buy)
     {
-        return book::Side::Buy;
+        book_side = book::Side::Buy;
+        return true;
     }
-    return book::Side::Sell;
+    if (side == Side::Sell)
+    {
+        book_side = book::Side::Sell;
+        return true;
+    }
+    return false;
 }
 } // namespace
 
@@ -123,10 +130,12 @@ bool process_message(std::span<const std::byte> message, book::Market& market) n
                 break;
             }
             AddOrderFields fields = decode_add_order(data);
-            (*book).add({.ref    = fields.order_ref,
-                         .shares = fields.shares,
-                         .price  = fields.price,
-                         .side   = to_book_side(fields.side)});
+            book::Side     side   = book::Side::Buy;
+            if (!to_book_side(fields.side, side)) [[unlikely]]
+            {
+                return false;
+            }
+            (*book).add({.ref = fields.order_ref, .shares = fields.shares, .price = fields.price, .side = side});
             break;
         }
         case AddOrderWithMpidOffsets::type:
@@ -142,10 +151,12 @@ bool process_message(std::span<const std::byte> message, book::Market& market) n
                 break;
             }
             AddOrderWithMpidFields fields = decode_add_order(data);
-            (*book).add({.ref    = fields.order_ref,
-                         .shares = fields.shares,
-                         .price  = fields.price,
-                         .side   = to_book_side(fields.side)});
+            book::Side             side   = book::Side::Buy;
+            if (!to_book_side(fields.side, side)) [[unlikely]]
+            {
+                return false;
+            }
+            (*book).add({.ref = fields.order_ref, .shares = fields.shares, .price = fields.price, .side = side});
             break;
         }
         case OrderExecutedOffsets::type:
@@ -240,7 +251,7 @@ bool process_message(std::span<const std::byte> message, book::Market& market) n
             // TODO: remove [[maybe_unused]] once these are used.
             [[maybe_unused]] MessageHeaderFields  header = decode_message_header(data);
             [[maybe_unused]] StockDirectoryFields fields = decode_stock_directory(data);
-            // TODO: map header.stock_locate -> fields.stock at startup.
+            // TODO(#46): map header.stock_locate -> fields.stock at startup.
             break;
         }
         case SystemEventOffsets::type:
@@ -251,7 +262,7 @@ bool process_message(std::span<const std::byte> message, book::Market& market) n
             }
             // TODO: remove [[maybe_unused]] once these are used.
             [[maybe_unused]] SystemEventFields fields = decode_system_event(data);
-            // TODO: session state (start/end of market hours).
+            // TODO(#55): session state (start/end of market hours).
             break;
         }
         case StockTradingActionOffsets::type:
@@ -263,7 +274,7 @@ bool process_message(std::span<const std::byte> message, book::Market& market) n
             // TODO: remove [[maybe_unused]] once these are used.
             [[maybe_unused]] MessageHeaderFields      header = decode_message_header(data);
             [[maybe_unused]] StockTradingActionFields fields = decode_stock_trading_action(data);
-            // TODO: per-symbol halt state (header.stock_locate, fields).
+            // TODO(#55): per-symbol halt state (header.stock_locate, fields).
             break;
         }
         default:

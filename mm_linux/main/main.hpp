@@ -53,9 +53,9 @@ inline constexpr unsigned      HOT_CORE            = 1;
 // TODO(#46): get each locate from the ITCH R (stock directory) messages at startup instead of hardcoding it.
 // TODO(#49): size levels and max_orders from a replayed real day.
 inline constexpr std::array<book::StockConfig, 3> STOCKS{{
-    {.locate = 1, .close_price = 1'500'000, .tick = 100, .levels = 32768, .max_orders = 1u << 18},
-    {.locate = 2, .close_price = 4'200'000, .tick = 100, .levels = 131072, .max_orders = 1u << 18},
-    {.locate = 3, .close_price = 5'900'000, .tick = 100, .levels = 131072, .max_orders = 1u << 18},
+    {.locate = 1, .close_price = 1'500'000, .tick = 100, .levels = 32768, .max_orders = 1u << 20},
+    {.locate = 2, .close_price = 4'200'000, .tick = 100, .levels = 131072, .max_orders = 1u << 20},
+    {.locate = 3, .close_price = 5'900'000, .tick = 100, .levels = 131072, .max_orders = 1u << 20},
 }};
 
 // basic packet buffer (for now). contigous view into the locked hugepage region, no kernel bypass, or anything like that.

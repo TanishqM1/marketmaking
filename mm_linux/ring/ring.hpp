@@ -45,7 +45,18 @@
  *
  * Each side keeps a private copy of the OTHER side's index (m_cached_tail,
  * m_cached_head) and only re-reads the shared one when the ring looks full / empty,
- * so it doesn't pull the other core's cache line on every packet.
+ * so it doesn't pull the other core's cache line on every packet. Each side also keeps
+ * its OWN index in a plain private variable (m_writer_head, m_reader_tail) and only
+ * stores it to the shared atomic to publish.
+ *
+ * Object layout: one writer per line, lines kFalseSharingAlign (128 B) apart even on x86,
+ * where the adjacent-line prefetcher pulls 64 B lines in pairs:
+ *
+ *   line 0  m_head                                  written by writer, read by reader
+ *   line 1  m_tail                                  written by reader, read by writer
+ *   line 2  m_writer_head, m_cached_tail            writer only
+ *   line 3  m_reader_tail, m_cached_head            reader only
+ *   line 4  m_slots, m_slot_count, m_mask, m_slot_size   read-only after construction
  *
  * Nothing writes the ring at runtime yet: the writer thread (fake NIC) comes with the
  * input I/O work. With AF_XDP the kernel's RX ring (descriptors into UMEM) replaces
@@ -116,7 +127,7 @@ class PacketRing
     {
 
         // get the current head index
-        std::uint64_t head = m_head.load(std::memory_order_relaxed);
+        std::uint64_t head = m_writer_head;
         // if it's full, then load the most updated tail and check again
         // if it's STILL fill, then return, we cannot write so we drop packets!
         if (head - m_cached_tail == m_slot_count)
@@ -133,10 +144,11 @@ class PacketRing
 
     void spsc_writer_commit(std::size_t length) noexcept
     {
-        std::uint64_t head          = m_head.load(std::memory_order_relaxed);
+        std::uint64_t head          = m_writer_head;
         std::uint64_t packet_length = length;
         std::memcpy(slot_start(head), &packet_length, sizeof(packet_length));
-        m_head.store(head + 1, std::memory_order_release);
+        m_writer_head = head + 1;
+        m_head.store(m_writer_head, std::memory_order_release);
     }
 
     // READER code
@@ -150,7 +162,7 @@ class PacketRing
         // retrieve the index that the tail is at. (not slot #!)
         // std::memory_order_relaxed provides weak atomicity (THIS operation only is atomic).
         // .load() is a member function of std::atomic, that allows us to read the variable we initialized with std::atomic.
-        std::uint64_t tail = m_tail.load(std::memory_order_relaxed);
+        std::uint64_t tail = m_reader_tail;
         if (tail == m_cached_head)
         {
             // if the tail catches up to our cached head, then we need to fetch the NEW head.
@@ -184,7 +196,8 @@ class PacketRing
     // be FINISHED, before this line can run.
     void spsc_reader_release() noexcept
     {
-        m_tail.store(m_tail.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+        m_reader_tail = m_reader_tail + 1;
+        m_tail.store(m_reader_tail, std::memory_order_release);
     }
 
   private:
@@ -203,13 +216,17 @@ class PacketRing
   // if also ensures we don't read OLD data in the packet buffer ever.
 
     // these are the indicies for the tail and head.
-    alignas(kCacheLine) std::atomic<std::uint64_t> m_head{0};
-    std::uint64_t m_cached_tail{0};
-    alignas(kCacheLine) std::atomic<std::uint64_t> m_tail{0};
-    std::uint64_t m_cached_head{0};
+    alignas(kFalseSharingAlign) std::atomic<std::uint64_t> m_head{0};
+    alignas(kFalseSharingAlign) std::atomic<std::uint64_t> m_tail{0};
+
+    alignas(kFalseSharingAlign) std::uint64_t m_writer_head{0};
+    std::uint64_t                             m_cached_tail{0};
+
+    alignas(kFalseSharingAlign) std::uint64_t m_reader_tail{0};
+    std::uint64_t                             m_cached_head{0};
 
     // ptr to the START of the slots
-    alignas(kCacheLine) std::byte* m_slots{nullptr};
+    alignas(kFalseSharingAlign) std::byte* m_slots{nullptr};
 
     // only variable INITIALIZATION for the # of slots, mask value (N-1, to get slots), and slot size
     // these are UPDATED/SET when the constructor is called!

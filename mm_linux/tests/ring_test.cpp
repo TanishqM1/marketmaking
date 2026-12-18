@@ -4,7 +4,7 @@
  *   N = 8, slot 2048    ->  slot i at memory + i * 2048, length header 0, frame right after it
  *   frames              ->  writable end to end, inside their own slot (headers untouched)
  *   slot(index)         ->  index & (N - 1)
- *   head / tail         ->  start at 0, on different cache lines
+ *   head / tail         ->  start at 0, each on its own 128 B-aligned line, at least 128 B apart
  *   bad N / slot size / alignment / size  ->  invalid_argument
  *   write / peek / release  ->  empty, full, bytes + length round-trip, wraparound
  *   two threads, 1M packets ->  every sequence number arrives once, in order (run under TSan too)
@@ -108,9 +108,10 @@ TEST(PacketRing, IndicesStartAtZeroOnSeparateLines)
 
     std::uintptr_t head = address(&ring.head());
     std::uintptr_t tail = address(&ring.tail());
-    EXPECT_EQ(head % kCacheLine, 0u);
-    EXPECT_EQ(tail % kCacheLine, 0u);
-    EXPECT_GE(tail > head ? tail - head : head - tail, kCacheLine);
+    EXPECT_EQ(head % kFalseSharingAlign, 0u);
+    EXPECT_EQ(tail % kFalseSharingAlign, 0u);
+    EXPECT_GE(tail > head ? tail - head : head - tail, kFalseSharingAlign);
+    EXPECT_GE(sizeof(PacketRing), 5 * kFalseSharingAlign);
 }
 
 TEST(PacketRing, BadSlotCountThrows)
