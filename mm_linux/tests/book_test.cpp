@@ -8,9 +8,12 @@
  *                              gaps over many empty bitmap words
  *   X / E                  ->  shrink in place (keeps time priority); at 0 the order is removed
  *   D                      ->  unlinks from head, middle, tail
- *   U                      ->  old ref removed, new ref at the BACK (same price too), side kept
+ *   U                      ->  old ref removed, new ref at the BACK (same price too), side kept;
+ *                              new order is added before the old is removed, so best moves
+ *                              straight to it (better), stays (same), or stops at it (worse)
  *   random 64-bit refs     ->  work like small ones (refs are only unique, not dense or increasing)
  *   free list              ->  the last freed slot is reused first
+ *   duplicate ref          ->  second add ignored: no slot taken, level unchanged
  *   window                 ->  centred on close, close rounded to the tick, min clamps at 0,
  *                              bad config throws
  *   1M random ops          ->  matches a std::map + std::deque reference book (books cross too)
@@ -386,6 +389,41 @@ TEST(Book, ReplaceAtNewPriceMovesLevelAndKeepsSide)
 // ---------------------------------------------------------------------------------------------
 // bitmap search
 
+TEST(Book, ReplaceSoleBestToWorsePriceMovesBest)
+{
+    Book book = make_book();
+    add(book, 1, Side::Buy, 100, 10);
+    add(book, 2, Side::Buy, 500, 10);
+    book.replace({.old_ref = 2, .new_ref = 3, .shares = 20, .price = price_at(499)});
+    EXPECT_EQ(best_level(book, Side::Buy), 499u);
+    EXPECT_EQ(book.best_bid().qty, 20u);
+    EXPECT_EQ(book.level(Side::Buy, 500).count, 0u);
+
+    add(book, 4, Side::Sell, 600, 10);
+    book.replace({.old_ref = 4, .new_ref = 5, .shares = 10, .price = price_at(650)});
+    EXPECT_EQ(best_level(book, Side::Sell), 650u);
+}
+
+TEST(Book, ReplaceSoleBestStopsAtABetterLevelInBetween)
+{
+    Book book = make_book();
+    add(book, 1, Side::Buy, 495, 10);
+    add(book, 2, Side::Buy, 500, 10);
+    book.replace({.old_ref = 2, .new_ref = 3, .shares = 10, .price = price_at(400)});
+    EXPECT_EQ(best_level(book, Side::Buy), 495u);
+}
+
+TEST(Book, ReplaceToABetterPriceBecomesBest)
+{
+    Book book = make_book();
+    add(book, 1, Side::Buy, 500, 10);
+    add(book, 2, Side::Buy, 490, 10);
+    book.replace({.old_ref = 2, .new_ref = 3, .shares = 10, .price = price_at(510)});
+    EXPECT_EQ(best_level(book, Side::Buy), 510u);
+    EXPECT_EQ(book.level(Side::Buy, 490).count, 0u);
+    EXPECT_EQ(book.order_count(), 2u);
+}
+
 TEST(Book, BestBidJumpsGaps)
 {
     Book book = make_book();
@@ -493,6 +531,23 @@ TEST(Book, FreedSlotIsReusedFirst)
     add(book, 6, Side::Buy, 500, 10);
     EXPECT_EQ(slot_of(book, 6), freed);
     EXPECT_EQ(walk(book, Side::Buy, 500), (Line{{1, 10}, {3, 10}, {4, 10}, {6, 10}}));
+}
+
+TEST(Book, DuplicateRefIsIgnored)
+{
+    Book book = make_book();
+    add(book, 1, Side::Buy, 500, 100);
+    add(book, 1, Side::Buy, 500, 100);
+    EXPECT_EQ(book.order_count(), 1u);
+    EXPECT_EQ(book.level(Side::Buy, 500).qty, 100u);
+    EXPECT_EQ(book.level(Side::Buy, 500).count, 1u);
+
+    book.remove(1);
+    EXPECT_EQ(book.level(Side::Buy, 500).count, 0u);
+    EXPECT_EQ(book.best_bid().count, 0u);
+
+    add(book, 2, Side::Buy, 500, 10);
+    EXPECT_EQ(walk(book, Side::Buy, 500), (Line{{2, 10}}));
 }
 
 // ---------------------------------------------------------------------------------------------

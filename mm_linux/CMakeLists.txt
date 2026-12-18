@@ -6,6 +6,29 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# a plain `cmake -S . -B build` would otherwise build at -O0.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Debug, Release, RelWithDebInfo" FORCE)
+endif()
+
+# binaries are compiled per machine and never copied between them, so tune for this CPU.
+option(MM_NATIVE "tune for the build machine's CPU (-mcpu / -march=native)" ON)
+if(MM_NATIVE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+        add_compile_options(-mcpu=native)
+    else()
+        add_compile_options(-march=native)
+    endif()
+endif()
+
+# link-time optimisation: lets main -> process_packet inline across files. Off by default (slower builds).
+option(MM_LTO "link-time optimisation for Release builds" OFF)
+if(MM_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
 add_compile_options(-Wall -Wextra -Wpedantic)
 
 # kCacheLine (platform/platform.hpp) defaults to 128 on aarch64, 64 otherwise. Override per machine.

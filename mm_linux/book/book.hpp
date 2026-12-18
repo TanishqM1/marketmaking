@@ -157,7 +157,10 @@ class alignas(kCacheLine) Book
         std::uint32_t slot = m_next_free_record_slot;
         // add in the ref_to_slot map that the order ref lives in this slot #.
         // storing it in the ordermap.
-        static_cast<void>(m_order_map.insert(order.ref, slot));
+        if (!m_order_map.insert(order.ref, slot)) [[unlikely]]
+        {
+            return;
+        }
 
         // parse side (from enum), ladder idx (from price), bool if it's better than the current ask/bid.
         // we need to know if it's better to cache it in m_best_level (for fast access).
@@ -226,16 +229,16 @@ class alignas(kCacheLine) Book
     }
 
     // 1) find {ref, slot} in ordermap, parse side from order record
-    // 2) erase old order, remove from (record + levels)
-    // 3) add the new order to all three data structures (map, record, level)
+    // 2) add the new order to all three data structures (map, record, level)
+    // 3) erase old order, remove from (record + levels)
     void replace(const ReplaceOrder& order) noexcept
     {
         OrderMapEntry* found = m_order_map.find(order.old_ref);
         std::uint32_t  slot  = (*found).record_slot;
         Side           side  = m_order_records[slot].side;
+        add({.ref = order.new_ref, .shares = order.shares, .price = order.price, .side = side});
         m_order_map.erase(found);
         remove_order_at(slot);
-        add({.ref = order.new_ref, .shares = order.shares, .price = order.price, .side = side});
     }
 
     // getter for best_bid/ask. first it resolves the index in the array "m_best_level"

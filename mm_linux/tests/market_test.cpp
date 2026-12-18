@@ -3,6 +3,8 @@
  *
  *   traded locate     ->  its own Book, with the configured window
  *   untraded locate   ->  nullptr
+ *   traded bitmap     ->  only our locates' bits are set, including at word edges (63/64) and the
+ *                         first / last locate (0, 65535); neighbours of a traded locate stay null
  *   orders            ->  each book has its own order map + pool: the same ref can live in two books
  *   books are separate->  an order in one stock's levels isn't in another's
  *   books + their memory  ->  live inside the allocator's region (the hugepage in mm)
@@ -60,6 +62,39 @@ TEST(Market, UntradedLocatesAreNull)
     EXPECT_EQ(market.book(0), nullptr);
     EXPECT_EQ(market.book(8), nullptr);
     EXPECT_EQ(market.book(65535), nullptr);
+}
+
+TEST(Market, BitmapMarksOnlyTradedLocatesAtWordEdges)
+{
+    memory::HugepageAllocator            allocator{g_memory};
+    constexpr std::array<StockConfig, 4> edges{{
+        {.locate = 0, .close_price = 1'000'000, .tick = 100, .levels = 64, .max_orders = 64},
+        {.locate = 63, .close_price = 1'000'000, .tick = 100, .levels = 64, .max_orders = 64},
+        {.locate = 64, .close_price = 1'000'000, .tick = 100, .levels = 64, .max_orders = 64},
+        {.locate = 65535, .close_price = 1'000'000, .tick = 100, .levels = 64, .max_orders = 64},
+    }};
+    Market market{allocator, edges};
+
+    for (std::size_t i = 0; i < edges.size(); ++i)
+    {
+        EXPECT_EQ(market.book(edges[i].locate), &market.books()[i]);
+    }
+    EXPECT_EQ(market.book(1), nullptr);
+    EXPECT_EQ(market.book(62), nullptr);
+    EXPECT_EQ(market.book(65), nullptr);
+    EXPECT_EQ(market.book(127), nullptr);
+    EXPECT_EQ(market.book(128), nullptr);
+    EXPECT_EQ(market.book(65534), nullptr);
+
+    std::size_t traded = 0;
+    for (std::uint32_t locate = 0; locate < LOCATES; ++locate)
+    {
+        if (market.book(static_cast<std::uint16_t>(locate)) != nullptr)
+        {
+            ++traded;
+        }
+    }
+    EXPECT_EQ(traded, edges.size());
 }
 
 TEST(Market, EachBookHasItsOwnOrders)

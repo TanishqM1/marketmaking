@@ -23,3 +23,37 @@ core 4: final params (hyperparams for order entry, manual risk aversion, etc.)
 
 
 decided to make this to mainly learn low level optimization in cpp. trying to focus on compile time efficiency with template meta-programming, inlining functions, and declaring most probable branch routes.
+
+
+## mm decisions
+
+### Resources
+- [learncpp.com](https://www.learncpp.com) — learn cpp!
+- Trading Systems Developer Interview Guide — Learning HFT coding!
+- https://web.stanford.edu/class/msande448/2021/Final_reports/gr1.pdf
+
+### Project ideas
+- hft hot path (mock strategy/risk) (cpp)
+- options pricing engine (cpp)
+- market data replay simulator (cpp/python)
+
+### Core layout
+(see the core 0–4 list at the top)
+
+### network ingestion & write into spsc
+* TODO
+    * separate ingestion core
+    * kernel bypass
+    * func to write into ring buffer
+    * func to read from ring buffer
+    * ensure busypolling
+    * how we guarantee atomicity in reads & writes
+
+### some edge cases
+* empty packet ? —> we should handle it appropriately (skip!)
+* packet too big ? —> we should drop it!
+* unknown stock locate -> we should skip it!
+* partial packet -> drop it!
+* make static test assertions for hugepage startup, prefaulting
+* unknown message type -> drop it!
+* based on stock locate, make sure it’s one that we need! —> if not, drop it!
