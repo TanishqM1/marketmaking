@@ -11,13 +11,15 @@
  *   repeat count times:
  *       < 2 bytes left for the length ............. false
  *       message_length == 0 or > bytes left ....... false
- *       process_message(next `message_length` bytes, market)
- *           known type, wrong length .............. false
- *           A/F/E/C/X/D/U, locate not traded ...... skipped (body not decoded)
- *           A/F, side byte not 'B' or 'S' ......... false
- *           A/F/E/C/X/D/U, traded ................. decode -> add / reduce / remove / replace
- *           R / S / H ............................. decode -> TODO (locates #46, session + halts #55)
- *           anything else ......................... skipped
+ *       process_message(next `message_length` bytes, market), in this order:
+ *           1. type -> expected_length(type)
+ *                a type we don't decode ........... skipped
+ *                wrong length ..................... false
+ *           2. R / S / H .......................... decode -> TODO (locates #46, session + halts #55)
+ *           3. locate -> market.book(locate)        only the 2-byte locate is read
+ *                not traded ....................... skipped (body not decoded)
+ *           4. A/F/E/C/X/D/U ...................... decode -> add / reduce / remove / replace
+ *                A/F, side byte not 'B' or 'S' .... false
  *   bytes left over after count messages ......... false
  *
  * The minimal book trusts every message: a ref it doesn't know (we joined mid-day, a gap, a
@@ -28,23 +30,41 @@
  */
 #include "itch/itch.hpp"
 
+#include <optional>
+
 namespace mm::itch
 {
 namespace
 {
-[[nodiscard]] bool to_book_side(Side side, book::Side& book_side) noexcept
+[[nodiscard]] std::optional<book::Side> to_book_side(Side side) noexcept
 {
     if (side == Side::Buy)
     {
-        book_side = book::Side::Buy;
-        return true;
+        return book::Side::Buy;
     }
     if (side == Side::Sell)
     {
-        book_side = book::Side::Sell;
-        return true;
+        return book::Side::Sell;
     }
-    return false;
+    return std::nullopt;
+}
+
+[[nodiscard]] std::size_t expected_length(char type) noexcept
+{
+    switch (type)
+    {
+        case AddOrderOffsets::type:               return AddOrderOffsets::length;
+        case AddOrderWithMpidOffsets::type:       return AddOrderWithMpidOffsets::length;
+        case OrderExecutedOffsets::type:          return OrderExecutedOffsets::length;
+        case OrderExecutedWithPriceOffsets::type: return OrderExecutedWithPriceOffsets::length;
+        case OrderCancelOffsets::type:            return OrderCancelOffsets::length;
+        case OrderDeleteOffsets::type:            return OrderDeleteOffsets::length;
+        case OrderReplaceOffsets::type:           return OrderReplaceOffsets::length;
+        case StockDirectoryOffsets::type:         return StockDirectoryOffsets::length;
+        case SystemEventOffsets::type:            return SystemEventOffsets::length;
+        case StockTradingActionOffsets::type:     return StockTradingActionOffsets::length;
+        default:                                  return 0;
+    }
 }
 } // namespace
 
@@ -62,7 +82,7 @@ bool process_packet(std::span<const std::byte> packet, book::Market& market) noe
     // end of session
     if (header.message_count == MOLD_END_OF_SESSION) [[unlikely]]
     {
-        // TODO: end of session.
+        // TODO(#55): end of session.
         if (packet.size() != MoldHeaderOffsets::size)
         {
             return false;
@@ -113,174 +133,101 @@ bool process_message(std::span<const std::byte> message, book::Market& market) n
 {
     // pointer to start of message we are reading.
     const std::byte* data = message.data();
+    char             type = static_cast<char>(data[MessageHeaderOffsets::type]);
+
+    std::size_t length = expected_length(type);
+    if (length == 0)
+    {
+        return true;
+    }
+    if (message.size() != length) [[unlikely]]
+    {
+        return false;
+    }
+
+    switch (type)
+    {
+        case StockDirectoryOffsets::type:
+        {
+            [[maybe_unused]] MessageHeaderFields  header = decode_message_header(data);
+            [[maybe_unused]] StockDirectoryFields fields = decode_stock_directory(data);
+            // TODO(#46): map header.stock_locate -> fields.stock at startup.
+            return true;
+        }
+        case SystemEventOffsets::type:
+        {
+            [[maybe_unused]] SystemEventFields fields = decode_system_event(data);
+            // TODO(#55): session state (start/end of market hours).
+            return true;
+        }
+        case StockTradingActionOffsets::type:
+        {
+            [[maybe_unused]] MessageHeaderFields      header = decode_message_header(data);
+            [[maybe_unused]] StockTradingActionFields fields = decode_stock_trading_action(data);
+            // TODO(#55): per-symbol halt state (header.stock_locate, fields).
+            return true;
+        }
+        default:
+            break;
+    }
+
+    book::Book* book = market.book(read_be16(data, MessageHeaderOffsets::stock_locate));
+    if (book == nullptr)
+    {
+        return true;
+    }
 
     // switch statement based on the type, which we can read at the "data" byte.
-    switch (static_cast<char>(data[MessageHeaderOffsets::type]))
+    switch (type)
     {
         case AddOrderOffsets::type:
-        {
-            if (message.size() != AddOrderOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            MessageHeaderFields header = decode_message_header(data);
-            book::Book*         book   = market.book(header.stock_locate);
-            if (book == nullptr)
-            {
-                break;
-            }
-            AddOrderFields fields = decode_add_order(data);
-            book::Side     side   = book::Side::Buy;
-            if (!to_book_side(fields.side, side)) [[unlikely]]
-            {
-                return false;
-            }
-            (*book).add({.ref = fields.order_ref, .shares = fields.shares, .price = fields.price, .side = side});
-            break;
-        }
         case AddOrderWithMpidOffsets::type:
         {
-            if (message.size() != AddOrderWithMpidOffsets::length) [[unlikely]]
+            AddOrderFields            fields = decode_add_order(data);
+            std::optional<book::Side> side   = to_book_side(fields.side);
+            if (!side.has_value()) [[unlikely]]
             {
                 return false;
             }
-            MessageHeaderFields header = decode_message_header(data);
-            book::Book*         book   = market.book(header.stock_locate);
-            if (book == nullptr)
-            {
-                break;
-            }
-            AddOrderWithMpidFields fields = decode_add_order(data);
-            book::Side             side   = book::Side::Buy;
-            if (!to_book_side(fields.side, side)) [[unlikely]]
-            {
-                return false;
-            }
-            (*book).add({.ref = fields.order_ref, .shares = fields.shares, .price = fields.price, .side = side});
-            break;
+            (*book).add({.ref = fields.order_ref, .shares = fields.shares, .price = fields.price, .side = *side});
+            return true;
         }
         case OrderExecutedOffsets::type:
         {
-            if (message.size() != OrderExecutedOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            MessageHeaderFields header = decode_message_header(data);
-            book::Book*         book   = market.book(header.stock_locate);
-            if (book == nullptr)
-            {
-                break;
-            }
             OrderExecutedFields fields = decode_order_executed(data);
             (*book).reduce(fields.order_ref, fields.executed_shares);
-            break;
+            return true;
         }
         case OrderExecutedWithPriceOffsets::type:
         {
-            if (message.size() != OrderExecutedWithPriceOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            MessageHeaderFields header = decode_message_header(data);
-            book::Book*         book   = market.book(header.stock_locate);
-            if (book == nullptr)
-            {
-                break;
-            }
             OrderExecutedWithPriceFields fields = decode_order_executed_with_price(data);
             (*book).reduce(fields.order_ref, fields.executed_shares);
-            break;
+            return true;
         }
         case OrderCancelOffsets::type:
         {
-            if (message.size() != OrderCancelOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            MessageHeaderFields header = decode_message_header(data);
-            book::Book*         book   = market.book(header.stock_locate);
-            if (book == nullptr)
-            {
-                break;
-            }
             OrderCancelFields fields = decode_order_cancel(data);
             (*book).reduce(fields.order_ref, fields.cancelled_shares);
-            break;
+            return true;
         }
         case OrderDeleteOffsets::type:
         {
-            if (message.size() != OrderDeleteOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            MessageHeaderFields header = decode_message_header(data);
-            book::Book*         book   = market.book(header.stock_locate);
-            if (book == nullptr)
-            {
-                break;
-            }
             OrderDeleteFields fields = decode_order_delete(data);
             (*book).remove(fields.order_ref);
-            break;
+            return true;
         }
         case OrderReplaceOffsets::type:
         {
-            if (message.size() != OrderReplaceOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            MessageHeaderFields header = decode_message_header(data);
-            book::Book*         book   = market.book(header.stock_locate);
-            if (book == nullptr)
-            {
-                break;
-            }
             OrderReplaceFields fields = decode_order_replace(data);
             (*book).replace({.old_ref = fields.original_order_ref,
                              .new_ref = fields.new_order_ref,
                              .shares  = fields.shares,
                              .price   = fields.price});
-            break;
-        }
-        case StockDirectoryOffsets::type:
-        {
-            if (message.size() != StockDirectoryOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields  header = decode_message_header(data);
-            [[maybe_unused]] StockDirectoryFields fields = decode_stock_directory(data);
-            // TODO(#46): map header.stock_locate -> fields.stock at startup.
-            break;
-        }
-        case SystemEventOffsets::type:
-        {
-            if (message.size() != SystemEventOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] SystemEventFields fields = decode_system_event(data);
-            // TODO(#55): session state (start/end of market hours).
-            break;
-        }
-        case StockTradingActionOffsets::type:
-        {
-            if (message.size() != StockTradingActionOffsets::length) [[unlikely]]
-            {
-                return false;
-            }
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] MessageHeaderFields      header = decode_message_header(data);
-            [[maybe_unused]] StockTradingActionFields fields = decode_stock_trading_action(data);
-            // TODO(#55): per-symbol halt state (header.stock_locate, fields).
-            break;
+            return true;
         }
         default:
-            break;
+            return true;
     }
-    return true;
 }
 
 MoldHeaderFields decode_mold_header(const std::byte* packet) noexcept
