@@ -7,14 +7,16 @@
  * caller owns (userspace memory), and returns a span {pointer, length} over the
  * bytes that were written. The socket never owns packet memory: whoever calls
  * receive() decides where packets land. The IO_THREAD (input/io_loop) passes a ring
- * frame, or its drop buffer when the ring is full; the AF_XDP path will hand back
- * spans into its UMEM instead of copying.
+ * frame; the AF_XDP path will hand back spans into its UMEM instead of copying.
+ * discard() reads the next packet into nothing (a 0-byte read consumes a whole UDP
+ * packet) and says whether one was waiting: how the IO thread drops a packet when the
+ * ring is full, without copying it anywhere.
  *
  *   sender --UDP--> NIC --> kernel socket buffer (SO_RCVBUF)
  *                                   |
  *                                   |  recvfrom(): copy kernel -> user
  *                                   v
- *                         caller's buffer [ ring frame | drop buffer ]
+ *                         caller's buffer [ ring frame ]
  *                                   |
  *                                   v
  *                   span<const byte>{ buffer.data(), n }
@@ -42,6 +44,7 @@ class UDP_Receiver
 
     // receive function, cannot discard the <span> that's returned!
     [[nodiscard]] std::span<const std::byte> receive(std::span<std::byte> buffer) noexcept;
+    [[nodiscard]] bool                       discard() noexcept;
 
   private:
     // default socket, error if not overridden.

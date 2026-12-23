@@ -14,6 +14,10 @@
  *        +-- n < 0            -> {}            (nothing waiting / error)
  *        +-- n > buffer size  -> {}            (truncated, dropped)
  *        +-- otherwise        -> {buffer, n}
+ *
+ * discard()   (hot path, never throws): recvfrom(fd, nullptr, 0, MSG_DONTWAIT | MSG_TRUNC)
+ *        +-- n >= 0  -> true    a packet was waiting and is gone (n = its real size)
+ *        +-- n < 0   -> false   nothing waiting / error
  */
 #include "input/input.hpp"
 
@@ -85,5 +89,10 @@ std::span<const std::byte> UDP_Receiver::receive(std::span<std::byte> buffer) no
     }
     // returns a span of <ptr to data, size of data>
     return {buffer.data(), static_cast<std::size_t>(n)};
+}
+
+bool UDP_Receiver::discard() noexcept
+{
+    return ::recvfrom(m_sockfd, nullptr, 0, MSG_DONTWAIT | MSG_TRUNC, nullptr, nullptr) >= 0;
 }
 }

@@ -58,7 +58,6 @@ static_assert(PACKETS <= SLOTS, "the ring must hold every end-to-end packet, so 
 
 alignas(kCacheLine) std::byte g_market_memory[1 << 20];
 alignas(kCacheLine) std::byte g_ring_memory[SLOTS * SLOT];
-alignas(kCacheLine) std::byte g_drop_buffer[SLOT];
 
 constexpr std::array<book::StockConfig, 1> TRADED{
     {{.locate = LOCATE, .close_price = PRICE, .tick = 100, .levels = 1024, .max_orders = 1024}}};
@@ -162,7 +161,7 @@ TEST(Pipeline, ThreadsAreNamedAndPinnedToTheirCores)
     TestMarket          traded;
     ring::PacketRing    ring{g_ring_memory, SLOTS, SLOT};
     input::UDP_Receiver receiver{PORT + 1};
-    pipeline::Pipeline  pipeline{receiver, ring, traded.market, g_drop_buffer, {.io = IO_CORE, .hot = HOT_CORE}};
+    pipeline::Pipeline  pipeline{receiver, ring, traded.market, {.io = IO_CORE, .hot = HOT_CORE}};
 
     cpu_set_t io_cores  = cores_of_thread("IO_THREAD");
     cpu_set_t hot_cores = cores_of_thread("HOT_LOOP_THREAD");
@@ -182,7 +181,7 @@ TEST(Pipeline, SocketToBookOverTwoThreads)
     ring::PacketRing    ring{g_ring_memory, SLOTS, SLOT};
     input::UDP_Receiver receiver{PORT};
     Sender              sender;
-    pipeline::Pipeline  pipeline{receiver, ring, traded.market, g_drop_buffer, {.io = IO_CORE, .hot = HOT_CORE}};
+    pipeline::Pipeline  pipeline{receiver, ring, traded.market, {.io = IO_CORE, .hot = HOT_CORE}};
 
     // adds: ref r is a buy at PRICE - (r % 10) ticks if r is odd, a sell at PRICE + 1 + (r % 10) ticks if even.
     std::uint64_t seq = 1;
