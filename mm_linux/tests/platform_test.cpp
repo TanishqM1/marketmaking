@@ -6,12 +6,18 @@
  *   core >= CPU_SETSIZE    ->  invalid_argument
  *   name_current_thread    ->  pthread_getname_np reads it back; 16+ chars -> system_error (Linux refuses)
  *                              (run on a fresh thread, so the test process keeps its own name)
+ *   make_stop_signal_set   ->  exactly SIGINT and SIGTERM
+ *   block, then SIGINT / SIGTERM sent to the thread  ->  pending, not delivered;
+ *       wait_for_stop_signal takes it (nothing pending after) and unblocks them
+ *       (run on a fresh thread: the signal mask is per thread)
  */
+#include "platform/signals.hpp"
 #include "platform/thread.hpp"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <csignal>
 #include <pthread.h>
 #include <sched.h>
 #include <stdexcept>
@@ -71,4 +77,64 @@ TEST(NameCurrentThread, TooLongThrows)
     }};
     thread.join();
     EXPECT_TRUE(threw);
+}
+
+TEST(StopSignals, SetIsSigintAndSigterm)
+{
+    sigset_t stop_signals = make_stop_signal_set();
+    EXPECT_EQ(sigismember(&stop_signals, SIGINT), 1);
+    EXPECT_EQ(sigismember(&stop_signals, SIGTERM), 1);
+    EXPECT_EQ(sigismember(&stop_signals, SIGHUP), 0);
+    EXPECT_EQ(sigismember(&stop_signals, SIGKILL), 0);
+}
+
+namespace
+{
+struct SignalSeen
+{
+    bool pending_before_wait{false};
+    bool pending_after_wait{true};
+    bool blocked_after_wait{true};
+};
+
+// on a fresh thread: block the stop signals, send `signal` to this thread, wait for it.
+SignalSeen block_send_and_wait(int signal)
+{
+    SignalSeen   seen;
+    std::jthread thread{[&seen, signal] {
+        sigset_t stop_signals = make_stop_signal_set();
+        block_signals(stop_signals);
+        ::pthread_kill(::pthread_self(), signal);
+
+        sigset_t pending;
+        sigpending(&pending);
+        seen.pending_before_wait = sigismember(&pending, signal) == 1;
+
+        wait_for_stop_signal(stop_signals);
+
+        sigpending(&pending);
+        seen.pending_after_wait = sigismember(&pending, signal) == 1;
+        sigset_t blocked;
+        ::pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
+        seen.blocked_after_wait = sigismember(&blocked, signal) == 1;
+    }};
+    thread.join();
+    return seen;
+}
+} // namespace
+
+TEST(StopSignals, SigintWaitsUntilTakenThenUnblocks)
+{
+    SignalSeen seen = block_send_and_wait(SIGINT);
+    EXPECT_TRUE(seen.pending_before_wait);
+    EXPECT_FALSE(seen.pending_after_wait);
+    EXPECT_FALSE(seen.blocked_after_wait);
+}
+
+TEST(StopSignals, SigtermWaitsUntilTakenThenUnblocks)
+{
+    SignalSeen seen = block_send_and_wait(SIGTERM);
+    EXPECT_TRUE(seen.pending_before_wait);
+    EXPECT_FALSE(seen.pending_after_wait);
+    EXPECT_FALSE(seen.blocked_after_wait);
 }

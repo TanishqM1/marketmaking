@@ -1,24 +1,35 @@
 /*
- * main: entry point. Runs startup(), maps the hugepage region, opens the input
- * socket, then spins on receive() forever. A startup failure (e.g. the port is already taken) is
- * reported and the process exits before the loop; inside the loop nothing throws.
+ * main: entry point. main() itself has NO loop: it sets everything up, starts two
+ * threads that do all the work, sleeps until Ctrl-C / kill, then stops them.
  *
- *   startup ok? --no--> print error, exit 1
- *        |
- *       yes
- *        v
- *   +--> receive(buffer) --empty--+
- *   |         |                   |
- *   |      packet                 |
- *   |         v                   |
- *   +---- process_packet() <------+
+ *   main()                                   the work (pipeline/ starts these)
+ *   ──────                                   ─────────────────────────────────
+ *   1. block_signals                         IO_THREAD (core 2), loops forever:
+ *   2. startup(), build hugepage, ring,        recvfrom -> ring slot -> commit
+ *      books, socket                                       │ ring
+ *   3. Pipeline{...}  ───── starts ────►     HOT_LOOP_THREAD (core 1), loops forever:
+ *   4. wait_for_stop_signal   (asleep)         peek -> process_packet -> books -> release
+ *   5. pipeline.stop() ───── stops ─────►    both loops return their alert flag
+ *   6. print_alerts, return 0
+ *
+ * 1. Ctrl-C (SIGINT) and kill (SIGTERM) are blocked first, so they wait as "pending"
+ *    instead of killing the process, and the two threads (created later) inherit the
+ *    block: only main ever receives them.
+ * 2. Setup runs pinned to HOT_CORE so the hot memory is first touched from the hot core
+ *    (on a multi-socket box that puts it on the hot core's NUMA node, #39); then main
+ *    moves itself to MAIN_CORE.
+ * 4. sigwait sleeps (no CPU) until one of those signals arrives, then unblocks them, so
+ *    a second Ctrl-C kills the process if stopping ever hangs.
+ *
+ * A startup failure (e.g. the port is already taken) is printed and main returns 1.
  */
 #include "main/main.hpp"
 
 #include "book/market.hpp"
 #include "input/input.hpp"
-#include "itch/itch.hpp"
 #include "memory/memory.hpp"
+#include "pipeline/pipeline.hpp"
+#include "platform/signals.hpp"
 #include "platform/thread.hpp"
 #include "ring/ring.hpp"
 
@@ -38,60 +49,56 @@ void startup()
 }
 } // namespace mm
 
+namespace
+{
+void print_alerts(mm::pipeline::Alerts alerts)
+{
+    if (alerts.io)
+    {
+        std::cerr << "alert: IO_THREAD dropped packets (ring full)\n";
+    }
+    if (alerts.hot)
+    {
+        std::cerr << "alert: HOT_LOOP_THREAD saw bad packets\n";
+    }
+}
+} // namespace
+
 int main()
 {
     // TODO: make separate processes later. one with kernel bypass, one with recvfrom. The kernel bypass will be the main logic
     // and we need to implement **Multicast UDP**.
     try
     {
+        // creates all different types of stop signals we'll need
+        // and then blocks them for killing the process during startup.
+        sigset_t stop_signals = mm::platform::make_stop_signal_set();
+        mm::platform::block_signals(stop_signals);
+
         // pre-allocate buffer (warmup), bind socket
         mm::startup();
         // create hugepages array. must be IN the main loop as we hold a REFERENCE to it,
         // and cannot let the DESTRUCTOR be called.
         mm::memory::HugePageRegion hugepages{mm::HOT_REGION_SIZE};
         mm::memory::HugepageAllocator allocator{hugepages.bytes()};
-//============================================================================================================
-        // TODO(#40): replace this single packet buffer with the ring buffer.
-        //
-        // PLACEHOLDER. we don't have a ring buffer yet, so ONE 2048-byte slot stands in for it:
-        //   buffer = the first 2048 bytes of the hugepage (a view, nothing is allocated or copied).
-        //   recvfrom writes each packet into it, process_packet reads it in place, and the
-        //   next packet OVERWRITES it. fine for now: one packet in flight, fully parsed before the next.
-        //
-        //   today:   hugepage [ slot | ........................ rest of 1 GB ........ ]
-        //                       ^ every packet, every time
-        //
-        //   ring:    hugepage [ slot 0 | slot 1 | slot 2 | ... | slot N-1 | ... rest ... ]
-        //                       ^ read            ^ write   (both advance and wrap)
-        //
-        // the ring = N of these 2048-byte slots + read/write indices, carved from the SAME hugepage.
-        // needed once packets must be held or queued: AF_XDP (the NIC fills slots ahead of us),
-        // A/B arbitration (#41 holds packets across a gap), or handing packets to another core.
-        mm::PacketBuffer buffer = allocator.allocate_memory(mm::PACKET_BUFFER_SIZE).first<mm::PACKET_BUFFER_SIZE>();
-//============================================================================================================
-        // the ring's slots, laid out right after the placeholder buffer in the hugepage.
-        // TODO(#40): once a writer thread fills the ring (fake NIC / AF_XDP), the loop becomes
-        // spsc_reader_peek() -> process_packet() -> spsc_reader_release() and buffer goes away.
-        // TODO: remove [[maybe_unused]] once the loop uses the ring.
-        [[maybe_unused]] mm::ring::PacketRing ring{
+
+        mm::ring::PacketRing ring{
             allocator.allocate_memory(mm::ring::PacketRing::bytes_required(mm::RING_SLOTS, mm::SLOT_SIZE)), mm::RING_SLOTS,
             mm::SLOT_SIZE};
         mm::book::Market market{allocator, mm::STOCKS};
         mm::input::UDP_Receiver input{mm::INPUT_PORT};
 
-        while (true)
-        {
-            // busy-poll receiving packets.
-            auto packet = input.receive(buffer);
-            if (packet.empty())
-            {
-                continue;
-            }
-            // do something with packet?
-            // TODO: count failed packets instead of ignoring them.
-            // TODO: remove [[maybe_unused]] once these are used.
-            [[maybe_unused]] bool parsed = mm::itch::process_packet(packet, market);
-        }
+        // pin main thread
+        mm::platform::pin_current_thread(mm::MAIN_CORE);
+
+        // make new threads, (pipeline pin thems to respective cores)
+        mm::pipeline::Pipeline pipeline{input, ring, market, {.io = mm::IO_CORE, .hot = mm::HOT_CORE}};
+        // enable the stop signals from actually killing the process.
+        mm::platform::wait_for_stop_signal(stop_signals);
+        // once there is a stop signal on the main thread (which otherwise is asleep)
+        // then we teardown, stop pipeline and end process.
+        print_alerts(pipeline.stop());
+        return 0;
     }
     catch (const std::exception& e)
     {

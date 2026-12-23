@@ -56,7 +56,7 @@ add_library(ring ring/ring.cpp)
 target_include_directories(ring PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 find_package(Threads REQUIRED)
-add_library(platform platform/thread.cpp)
+add_library(platform platform/signals.cpp platform/thread.cpp)
 target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(platform PUBLIC Threads::Threads)
 
