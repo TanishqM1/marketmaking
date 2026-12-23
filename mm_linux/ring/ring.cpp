@@ -5,21 +5,21 @@
  *        |
  *        +-- N == 0 or not a power of two ................ throw invalid_argument
  *        +-- slot_size == 0 or not a kCacheLine multiple . throw invalid_argument
- *        +-- memory not kCacheLine-aligned ............... throw invalid_argument
  *        +-- memory smaller than bytes_required .......... throw invalid_argument
  *        |
  *        +-- slot i starts at memory + i * slot_size; its length header = 0
  */
 #include "ring/ring.hpp"
 
+#include <bit>
 #include <stdexcept>
 
 namespace mm::ring
 {
 std::size_t PacketRing::bytes_required(std::size_t slot_count, std::size_t slot_size) noexcept
 {
-    // head, tail, and settings (config values) is in the STACK since it's object-values
-    // bytes we need in RAM to create packetring: N slots back to back, each [length | packet].
+    // head, tail, and settings (config values) live in the PacketRing object itself (main builds it in the hugepage).
+    // bytes we need in RAM for the slots: N slots back to back, each [length | packet].
     return slot_count * slot_size;
 }
 
@@ -31,7 +31,7 @@ PacketRing::PacketRing(std::span<std::byte> memory, std::size_t slot_count, std:
       m_slot_size{slot_size}      // bytes per slot (8 B length + packet), e.g. 2048
 {
     // ensure slot count is NOT 0; it IS a power of 2.
-    if (slot_count == 0 || (slot_count & (slot_count - 1)) != 0)
+    if (!std::has_single_bit(slot_count))
     {
         throw std::invalid_argument("ring slot count must be a non-zero power of two");
     }
@@ -39,11 +39,6 @@ PacketRing::PacketRing(std::span<std::byte> memory, std::size_t slot_count, std:
     if (slot_size == 0 || slot_size % kCacheLine != 0)
     {
         throw std::invalid_argument("ring slot size must be a non-zero multiple of kCacheLine");
-    }
-    // ensure memory STARTS at a CACHE-ALIGNED byte.
-    if (reinterpret_cast<std::uintptr_t>(memory.data()) % kCacheLine != 0)
-    {
-        throw std::invalid_argument("ring memory must start on a cache line");
     }
     // ensure we HAVE ENOUGH REMAINING SPACE!
     if (memory.size() < bytes_required(slot_count, slot_size))

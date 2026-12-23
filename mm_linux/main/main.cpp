@@ -24,7 +24,9 @@
  * 4. sigwait sleeps (no CPU) until one of those signals arrives, then unblocks them, so
  *    a second Ctrl-C kills the process if stopping ever hangs.
  *
- * A startup failure (e.g. the port is already taken) is printed and main returns 1.
+ * A failure is printed and main returns 1: "startup failed" before the threads run (e.g. the
+ * port is already taken), "shutdown failed" after (waiting for the signal, or joining the threads).
+ * Either way ~Pipeline() has already stopped the threads by the time the catch runs.
  */
 #include "main/main.hpp"
 
@@ -57,6 +59,7 @@ int main()
 {
     // TODO(#59, #60): make separate processes later. one with kernel bypass, one with recvfrom. The kernel bypass will be the main logic
     // and we need to implement **Multicast UDP**.
+    bool started = false;
     try
     {
         // creates all different types of stop signals we'll need
@@ -64,9 +67,9 @@ int main()
         sigset_t stop_signals = mm::platform::make_stop_signal_set();
         mm::platform::block_signals(stop_signals);
 
-        // pre-allocate buffer (warmup), bind socket
+        // pin to the hot core + lock memory
         mm::startup();
-        // create hugepages array. must be IN the main loop as we hold a REFERENCE to it,
+        // create hugepages array. must be IN main's scope as we hold a REFERENCE to it,
         // and cannot let the DESTRUCTOR be called.
         mm::memory::HugePageRegion hugepages{mm::HOT_REGION_SIZE};
         mm::memory::HugepageAllocator allocator{hugepages.bytes()};
@@ -82,6 +85,7 @@ int main()
 
         // make new threads, (pipeline pin thems to respective cores)
         mm::pipeline::Pipeline pipeline{input, ring, market, mm::IO_CORE, mm::HOT_CORE};
+        started = true;
         // enable the stop signals from actually killing the process.
         mm::platform::wait_for_stop_signal(stop_signals);
         // once there is a stop signal on the main thread (which otherwise is asleep)
@@ -91,7 +95,14 @@ int main()
     }
     catch (const std::exception& e)
     {
-        std::cerr << "startup failed: " << e.what() << '\n';
+        if (started)
+        {
+            std::cerr << "shutdown failed: " << e.what() << '\n';
+        }
+        else
+        {
+            std::cerr << "startup failed: " << e.what() << '\n';
+        }
         return 1;
     }
 }

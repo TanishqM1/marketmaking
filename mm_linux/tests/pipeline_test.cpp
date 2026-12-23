@@ -13,6 +13,9 @@
  *     end to end .................. test sender --UDP--> IO_THREAD --ring--> HOT_LOOP_THREAD --> Book
  *                                   1000 adds then 500 deletes, 20 messages per packet ->
  *                                   500 orders left, best bid / ask right
+ *                                   the sender waits for IO_THREAD to commit each packet before the
+ *                                   next, so a late IO_THREAD can't overflow the socket buffer
+ *     stop twice .................. the second stop() and the destructor do nothing
  *
  * Test config: the ring holds every packet the end-to-end test sends (static_assert), so
  * the test passes even if the hot thread falls behind (TSan, ctest -j).
@@ -83,6 +86,11 @@ void push(ring::PacketRing& ring, const Bytes& packet)
 bool wait_for_tail(const ring::PacketRing& ring, std::uint64_t count)
 {
     return wait_until([&] { return ring.tail().load(std::memory_order_acquire) >= count; }, TIMEOUT_S);
+}
+
+bool wait_for_head(const ring::PacketRing& ring, std::uint64_t count)
+{
+    return wait_until([&] { return ring.head().load(std::memory_order_acquire) >= count; }, TIMEOUT_S);
 }
 
 LoopThread hot_thread(ring::PacketRing& ring, book::Market& market)
@@ -183,7 +191,8 @@ TEST(Pipeline, SocketToBookOverTwoThreads)
     pipeline::Pipeline  pipeline{receiver, ring, traded.market, IO_CORE, HOT_CORE};
 
     // adds: ref r is a buy at PRICE - (r % 10) ticks if r is odd, a sell at PRICE + 1 + (r % 10) ticks if even.
-    std::uint64_t seq = 1;
+    std::uint64_t seq  = 1;
+    std::uint64_t sent = 0;
     for (std::uint64_t first = 1; first <= ORDERS; first += PER_PACKET)
     {
         std::vector<Bytes> messages;
@@ -199,7 +208,9 @@ TEST(Pipeline, SocketToBookOverTwoThreads)
             }
         }
         sender.send(PORT, mold_packet(seq, messages));
-        seq = seq + messages.size();
+        seq  = seq + messages.size();
+        sent = sent + 1;
+        ASSERT_TRUE(wait_for_head(ring, sent));
     }
     // deletes: every sell (even ref) -> only the 500 buys are left.
     for (std::uint64_t first = 2; first <= ORDERS; first += 2 * PER_PACKET)
@@ -210,7 +221,9 @@ TEST(Pipeline, SocketToBookOverTwoThreads)
             messages.push_back(order_delete(ref));
         }
         sender.send(PORT, mold_packet(seq, messages));
-        seq = seq + messages.size();
+        seq  = seq + messages.size();
+        sent = sent + 1;
+        ASSERT_TRUE(wait_for_head(ring, sent));
     }
 
     ASSERT_TRUE(wait_for_tail(ring, PACKETS));
@@ -222,4 +235,15 @@ TEST(Pipeline, SocketToBookOverTwoThreads)
     EXPECT_EQ(traded.book().best_bid().count, 100u);
     EXPECT_EQ(traded.book().best_bid().qty, 1000u);
     EXPECT_EQ(traded.book().best_ask().count, 0u);
+}
+
+TEST(Pipeline, StopTwiceIsSafe)
+{
+    TestMarket          traded;
+    ring::PacketRing    ring{g_ring_memory, SLOTS, SLOT};
+    input::UDP_Receiver receiver{PORT + 2};
+    pipeline::Pipeline  pipeline{receiver, ring, traded.market, IO_CORE, HOT_CORE};
+
+    pipeline.stop();
+    EXPECT_NO_THROW(pipeline.stop());
 }

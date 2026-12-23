@@ -33,7 +33,7 @@ namespace mm::input
 UDP_Receiver::UDP_Receiver(std::uint16_t port)
 {
     // AF_INET -> default placeholder for IPv4. Superseded by AF_XDP (specific to kernel bypass).
-    // SOCK_DGRAM -> default placeholder for how data is delivered. DGRAM is specific to datagrams.
+    // SOCK_DGRAM -> default placeholder for how data is delivered. DGRAM = one UDP packet at a time, no connection.
     // 0 -> placeholder for default protocol, UDP in this case.
     m_sockfd = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (m_sockfd < 0)

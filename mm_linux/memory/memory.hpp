@@ -6,6 +6,7 @@
 
 #include "platform/platform.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -57,28 +58,26 @@ class HugepageAllocator
     [[nodiscard]] std::span<std::byte> allocate_memory(std::size_t bytes);
     [[nodiscard]] std::size_t          remaining() const noexcept { return m_free.size(); }
 
-    // requires 1 class 'T", then any # of additional classes.
-    // function creates a new "T" class, and returns reference to it. accepots
+    // requires 1 class 'T", then any # (0 or more) of constructor arguments, of any type.
+    // function creates a new "T" object, and returns reference to it.
     template <class T, class... Args>
     [[nodiscard]] T& construct(Args&&... args)
     {
       // resolves to FALSE if class "T" has a destructor that will run.
         static_assert(std::is_trivially_destructible_v<T>, "nothing in the region is destroyed: it goes away with the mapping");
-        // get pointer to start of free data, align it to the size of "T" (best practice).
-        // then if it exists,
-        std::size_t misalignment = reinterpret_cast<std::uintptr_t>(m_free.data()) % alignof(T);
+        // get pointer to start of free data, skip ahead to the alignment of "T" (at least kFalseSharingAlign).
+        constexpr std::size_t alignment = std::max(alignof(T), kFalseSharingAlign);
+        std::size_t misalignment = reinterpret_cast<std::uintptr_t>(m_free.data()) % alignment;
         if (misalignment != 0)
         {
-            (void)allocate_memory(alignof(T) - misalignment);
+            (void)allocate_memory(alignment - misalignment);
         }
-        // rounds up to nearest multiple of "kCacheLine", so we start objects
-        // on a new cache line, stopping false sharing.
-        std::size_t bytes = (sizeof(T) + kCacheLine - 1) / kCacheLine * kCacheLine;
-        
-        
+        // rounds up to nearest multiple of "kFalseSharingAlign", so we start objects
+        // on a new cache line pair, stopping false sharing.
+        std::size_t bytes = round_up(sizeof(T), kFalseSharingAlign);
+
         // returning a reference
-        // construct_at is triggering pagefaults. to do this, we need a ptr to the beginning of 
-        // the free memory, for the "T" class.
+        // to do this, we need a ptr to the beginning of the free memory, for the "T" class.
 
         // into construct_at, we pass in a type "T" pointer of the start of memory, where we allocate
         // memory the size of T.

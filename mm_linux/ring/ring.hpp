@@ -160,14 +160,13 @@ class PacketRing
     [[nodiscard]] std::span<const std::byte> spsc_reader_peek() noexcept
     {
         // retrieve the index that the tail is at. (not slot #!)
-        // std::memory_order_relaxed provides weak atomicity (THIS operation only is atomic).
-        // .load() is a member function of std::atomic, that allows us to read the variable we initialized with std::atomic.
+        // m_reader_tail is our private copy (only this thread writes the tail), so no atomic load is needed.
         std::uint64_t tail = m_reader_tail;
         if (tail == m_cached_head)
         {
             // if the tail catches up to our cached head, then we need to fetch the NEW head.
-            // std::memory_order_acquire GUARANTEES when we have the memory address to the NEW head, that NO
-            // memory reads or writes can be made to it.
+            // std::memory_order_acquire GUARANTEES that once we see the NEW head, we also see the packet bytes
+            // and length the writer wrote before it.
             m_cached_head = m_head.load(std::memory_order_acquire);
             // now if it's STILL the same, then we return; there is no new data.
             if (tail == m_cached_head)
@@ -185,14 +184,14 @@ class PacketRing
 
     // the way the flow works is:
     // - peek() retrieves the next available packet.
-    // - we have a process_packet (in the main function) that actually reads it, and everything else needed.
-    // - finally, this function "spsc_reader_release" will RELEASE the lock, and ADVANCE the tail.
+    // - we have a process_packet (in hot_loop) that actually reads it, and everything else needed.
+    // - finally, this function "spsc_reader_release" will hand the slot back to the writer, and ADVANCE the tail.
     // it's essentially to free the tail, and advance it +=1.
 
     // .store - apart of std::atomic, for atomic stores
-    // .load() - apart of std::atomic, for atomic writes. we add 1 to the current value we read
+    // m_reader_tail is our private copy, so we add 1 to it without a load.
 
-    // std::memory_order_release is simple, just states that all work BEFORE this store (the locks that we have) MUST
+    // std::memory_order_release is simple, just states that all work BEFORE this store (our reads of the packet) MUST
     // be FINISHED, before this line can run.
     void spsc_reader_release() noexcept
     {

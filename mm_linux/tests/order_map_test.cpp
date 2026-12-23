@@ -9,7 +9,9 @@
  *   real-data refs          ->  random 64-bit, strided, and descending refs still spread over many homes
  *   1M random ops           ->  matches std::unordered_map at every step (random 64-bit refs)
  *   clear                   ->  empty, and usable again
- *   bad capacity / alignment / size  ->  invalid_argument
+ *   bad capacity / size  ->  invalid_argument   (alignment: HugepageAllocator's job, memory_test)
+ *   not copyable, no default constructor (it points at memory it doesn't own: a copy would share the
+ *   entries but keep its own count)
  */
 #include "book/order_map.hpp"
 #include "platform/platform.hpp"
@@ -20,6 +22,7 @@
 #include <random>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -50,6 +53,9 @@ std::vector<std::uint64_t> refs_with_home(const OrderMap& map, std::size_t targe
     return refs;
 }
 } // namespace
+
+static_assert(!std::is_copy_constructible_v<OrderMap> && !std::is_copy_assignable_v<OrderMap>);
+static_assert(!std::is_default_constructible_v<OrderMap>);
 
 TEST(OrderMap, EntryIs16Bytes)
 {
@@ -215,6 +221,5 @@ TEST(OrderMap, BadSetupThrows)
     EXPECT_THROW(static_cast<void>(OrderMap::bytes_required(std::size_t{1} << 62)), std::invalid_argument);
 
     std::span<std::byte> memory{g_memory};
-    EXPECT_THROW((OrderMap{memory.subspan(8), 64}), std::invalid_argument);
     EXPECT_THROW((OrderMap{memory.first(64 * 16 - kCacheLine), 64}), std::invalid_argument);
 }

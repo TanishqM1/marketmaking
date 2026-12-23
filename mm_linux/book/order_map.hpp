@@ -52,8 +52,10 @@ class OrderMap
   public:
     [[nodiscard]] static std::size_t bytes_required(std::size_t capacity);
 
-    OrderMap() = default;
     OrderMap(std::span<std::byte> memory, std::size_t capacity);
+
+    OrderMap(const OrderMap&) = delete;
+    OrderMap& operator=(const OrderMap&) = delete;
 
     // size capacity of map
     [[nodiscard]] std::size_t capacity() const noexcept { return m_capacity; }

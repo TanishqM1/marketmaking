@@ -4,9 +4,9 @@
  * One UDP packet is one MoldUDP64 packet: a 20-byte header, then message_count
  * messages, each prefixed by its 2-byte big-endian length. process_packet()
  * bounds-checks the framing and hands each message to process_message(), which
- * switches on the type byte, checks the framed length matches the type, and
- * calls a pure decoder (bytes -> Fields struct). Types we don't use are skipped
- * by their framed length, so no length table is needed. Nothing here throws or
+ * checks the framed length against the type's spec length (expected_length), then
+ * switches on the type byte and calls a pure decoder (bytes -> Fields struct).
+ * Types we don't use are skipped by their framed length. Nothing here throws or
  * allocates; a bad packet makes it return false.
  *
  * Order messages are applied to the stock's book through Market:

@@ -15,9 +15,9 @@
  * core at once. A pin or name failure inside a thread ends the process
  * (std::terminate: an exception that escapes a thread aborts), before any trading.
  *
- * The destructor does the same as stop(), so an exception that skips stop() still shuts
- * down in the right order: a jthread's destructor requests stop and joins, and members are
- * destroyed in reverse declaration order, so m_io_thread (declared last) goes first.
+ * ~Pipeline() calls stop(), so an exception that skips main's stop() still shuts down in
+ * the right order (IO first). stop() skips a thread that is already joined, so calling it
+ * twice is safe.
  */
 #pragma once
 
@@ -36,13 +36,14 @@ class Pipeline
     Pipeline(input::UDP_Receiver& receiver, ring::PacketRing& ring, book::Market& market, unsigned io_core,
              unsigned hot_core);
 
+    ~Pipeline();
+
     Pipeline(const Pipeline&)            = delete;
     Pipeline& operator=(const Pipeline&) = delete;
 
     void stop();
 
-    // reference to alerts from io and hot threads, as well as references to each one of them 
-    // (this works for single-strategy setups).
+    // the io and hot threads (this works for single-strategy setups).
   private:
     std::jthread m_hot_thread;
     std::jthread m_io_thread;

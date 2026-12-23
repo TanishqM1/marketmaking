@@ -25,8 +25,10 @@
 #pragma once
 
 #include "book/market.hpp"
+#include "platform/platform.hpp"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -45,6 +47,9 @@ inline constexpr std::size_t   RING_SLOTS          = 4096;
 // bytes per ring slot: 8 B length + up to 2040 B of packet (above a 1472 B UDP payload / ~1518 B Ethernet frame).
 // TODO(#44): move to the config file.
 inline constexpr std::size_t   SLOT_SIZE           = 2048;
+static_assert(std::has_single_bit(RING_SLOTS), "RING_SLOTS must be a power of two");
+static_assert(SLOT_SIZE % kCacheLine == 0, "SLOT_SIZE must be whole cache lines");
+static_assert(RING_SLOTS <= HOT_REGION_SIZE / SLOT_SIZE, "the ring must fit in the hugepage region (also rules out overflow)");
 // cores each thread is pinned to: main shares core 0 with the OS (it sleeps in sigwait while the
 // loops run); the IO and hot threads each get a core to themselves.
 // TODO(#44): move to the config file.

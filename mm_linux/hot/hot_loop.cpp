@@ -9,7 +9,7 @@ namespace mm::hot
 {
     // generally just start the hot loop based on a ring <-> market params.
     // between each decode, we need to check the "turn off" symbol
-    // we need to skip ghost packets, and STOP on errored packets (TODO(#41) gap recovery)
+    // a bad packet is skipped for now and the loop keeps going (TODO(#41) gap recovery)
 void hot_loop(ring::PacketRing& ring, book::Market& market, std::stop_token stop) noexcept
 {
     while (true)

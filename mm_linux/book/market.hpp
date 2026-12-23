@@ -53,10 +53,10 @@ class Market
     Market(const Market&)            = delete;
     Market& operator=(const Market&) = delete;
 
-    // find the ordermap from a due locate. if it's not traded, return nullptr
+    // find the book from a due locate. if it's not traded, return nullptr
     [[nodiscard]] Book* book(std::uint16_t locate) noexcept
     {
-        // right shift 6 bytes, tells us which WORD out of the bitmap this locate is in.
+        // right shift 6 bits, tells us which WORD out of the bitmap this locate is in.
         std::uint64_t word = m_traded_locates[locate >> 6];
         // which bit IN THE WORD represents this locate. is it empty / not traded?
         if (((word >> (locate & 63)) & 1) == 0)
@@ -66,11 +66,11 @@ class Market
         return &m_books[m_locate_to_index[locate]];
     }
 
-    // list of ordermaps (the OrderMap objects live in the hugepage)
+    // list of books (the Book objects live in the hugepage)
     [[nodiscard]] std::span<const Book> books() const noexcept { return m_books; }
 
   private:
-        // list of ordermaps stored in std::vector
+        // spans over the traded bitmap, locate table and books, all carved from the hugepage
     std::span<std::uint64_t> m_traded_locates;
     std::span<std::uint16_t> m_locate_to_index;
     std::span<Book>          m_books;

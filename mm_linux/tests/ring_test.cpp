@@ -5,7 +5,7 @@
  *   frames              ->  writable end to end, inside their own slot (headers untouched)
  *   slot(index)         ->  index & (N - 1)
  *   head / tail         ->  start at 0, each on its own 128 B-aligned line, at least 128 B apart
- *   bad N / slot size / alignment / size  ->  invalid_argument
+ *   bad N / slot size / size  ->  invalid_argument   (alignment: HugepageAllocator's job, memory_test)
  *   write / peek / release  ->  empty, full, bytes + length round-trip, wraparound
  *   two threads, 1M packets ->  every sequence number arrives once, in order (run under TSan too)
  */
@@ -124,12 +124,6 @@ TEST(PacketRing, BadSlotSizeThrows)
 {
     EXPECT_THROW(PacketRing(g_memory, SLOTS, 0), std::invalid_argument);
     EXPECT_THROW(PacketRing(g_memory, SLOTS, 100), std::invalid_argument);
-}
-
-TEST(PacketRing, MisalignedMemoryThrows)
-{
-    std::span<std::byte> shifted{g_memory + 8, sizeof(g_memory) - 8};
-    EXPECT_THROW(PacketRing(shifted, SLOTS, SLOT), std::invalid_argument);
 }
 
 TEST(PacketRing, MemoryTooSmallThrows)

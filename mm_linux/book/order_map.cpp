@@ -8,7 +8,6 @@
  *
  *   OrderMap(memory, capacity)
  *        +-- bytes_required(capacity) checks ........... throw invalid_argument
- *        +-- memory not kCacheLine-aligned ............. throw invalid_argument
  *        +-- memory smaller than bytes_required ........ throw invalid_argument
  *        +-- every entry = { 0, NO_SLOT } (empty)
  *
@@ -48,10 +47,6 @@ OrderMap::OrderMap(std::span<std::byte> memory, std::size_t capacity)
       m_shift{64u - static_cast<unsigned>(std::countr_zero(capacity))}
 {
     std::size_t bytes = bytes_required(capacity);
-    if (reinterpret_cast<std::uintptr_t>(memory.data()) % kCacheLine != 0)
-    {
-        throw std::invalid_argument("order map memory must start on a cache line");
-    }
     if (memory.size() < bytes)
     {
         throw std::invalid_argument("order map memory is smaller than bytes_required()");

@@ -14,7 +14,7 @@
 namespace mm::pipeline
 {
     // given metadata about the setup, as well as the core we want for IO and HOT:
-    // create, pin, name the IO thread, and setup its alerting to m_io_alert.
+    // create, pin, and name the IO thread.
 Pipeline::Pipeline(input::UDP_Receiver& receiver, ring::PacketRing& ring, book::Market& market, unsigned io_core,
                    unsigned hot_core)
 {
@@ -31,13 +31,24 @@ Pipeline::Pipeline(input::UDP_Receiver& receiver, ring::PacketRing& ring, book::
     }};
 }
 
-// when we want to kill our process, we run stop() on the pipeline, which stops and JOINS the threads. then, we return
-// the metadat we collected (the alerts & bad packets).
+// when we want to kill our process, we run stop() on the pipeline, which stops and JOINS the threads.
+// joinable() is false once a thread is joined, so a second stop() (e.g. the destructor after main's stop()) does nothing.
 void Pipeline::stop()
 {
-    m_io_thread.request_stop();
-    m_io_thread.join();
-    m_hot_thread.request_stop();
-    m_hot_thread.join();
+    if (m_io_thread.joinable())
+    {
+        m_io_thread.request_stop();
+        m_io_thread.join();
+    }
+    if (m_hot_thread.joinable())
+    {
+        m_hot_thread.request_stop();
+        m_hot_thread.join();
+    }
+}
+
+Pipeline::~Pipeline()
+{
+    stop();
 }
 } // namespace mm::pipeline

@@ -6,15 +6,17 @@
  *   more pages than reserved  ->  system_error (the "reserve them" hint)
  *   HugepageAllocator         ->  pieces back to back; not whole cache lines / misaligned region -> invalid_argument;
  *                                out of room -> length_error
- *                                construct<T>: built in place at alignof(T) (skips ahead if needed),
- *                                takes whole cache lines
+ *                                construct<T>: built in place at max(alignof(T), kFalseSharingAlign) (skips
+ *                                ahead if needed), takes whole kFalseSharingAlign blocks
  *   region{1 GB} in /proc/self/smaps  ->  one 1 GB mapping, KernelPageSize 1 GB (hugetlb: never swapped),
  *                                        Private_Hugetlb 1 GB (every page resident: MAP_POPULATE prefaulted it).
  *                                        Locked: is always 0 for hugetlb, even under mlockall, so it isn't checked.
  *
+ *   lock_all_memory()         ->  VmLck in /proc/self/status goes above 0
+ *
  * Needs one free 1 GB page (setup reserves two: one for mm, one for tests).
- * The lock test is skipped under AddressSanitizer: ASan reserves terabytes of
- * shadow memory that mlockall would try to lock.
+ * The lock test is skipped under ASan / TSan: their mlockall interceptor returns 0 without
+ * locking anything, so the test would prove nothing.
  */
 #include "memory/memory.hpp"
 #include "platform/platform.hpp"
@@ -30,11 +32,11 @@
 
 using namespace mm::memory;
 
-#if defined(__SANITIZE_ADDRESS__)
-#define MM_ASAN 1
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define MM_SANITIZER 1
 #elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define MM_ASAN 1
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define MM_SANITIZER 1
 #endif
 #endif
 
@@ -80,6 +82,11 @@ struct alignas(256) Wide
 {
     std::uint64_t value;
 };
+
+struct Small
+{
+    std::uint64_t value;
+};
 } // namespace
 
 TEST(HugepageAllocator, PiecesAreBackToBack)
@@ -105,6 +112,18 @@ TEST(HugepageAllocator, ConstructSkipsToTheTypesAlignment)
     EXPECT_EQ(reinterpret_cast<std::byte*>(&wide), g_plain + 256);
     EXPECT_EQ(wide.value, 42u);
     EXPECT_EQ(allocator.remaining(), sizeof(g_plain) - 2 * 256);
+}
+
+TEST(HugepageAllocator, ConstructTakesWholeFalseSharingBlocks)
+{
+    HugepageAllocator allocator{g_plain};
+    (void)allocator.allocate_memory(mm::kCacheLine);
+
+    Small&     small  = allocator.construct<Small>(Small{.value = 7});
+    std::byte* start  = reinterpret_cast<std::byte*>(&small);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(start) % mm::kFalseSharingAlign, 0u);
+    EXPECT_EQ(small.value, 7u);
+    EXPECT_EQ(allocator.remaining(), sizeof(g_plain) - static_cast<std::size_t>(start - g_plain) - mm::kFalseSharingAlign);
 }
 
 TEST(HugepageAllocator, NotWholeCacheLinesThrows)
@@ -193,9 +212,22 @@ TEST(HugePageRegion, BackedBy1GbPagesAllResident)
     EXPECT_EQ(entry.hugetlb_kb, ONE_GB / 1024);
 }
 
-#if !defined(MM_ASAN)
-TEST(Memory, LockAllMemory)
+TEST(Memory, LockAllMemoryLocksTheProcess)
 {
-    EXPECT_NO_THROW(lock_all_memory());
-}
+#if defined(MM_SANITIZER)
+    GTEST_SKIP() << "sanitizers turn mlockall into a no-op";
 #endif
+    ASSERT_NO_THROW(lock_all_memory());
+
+    std::ifstream status{"/proc/self/status"};
+    std::string   line;
+    std::uint64_t locked_kb = 0;
+    while (std::getline(status, line))
+    {
+        if (line.starts_with("VmLck:"))
+        {
+            locked_kb = std::stoull(line.substr(line.find(':') + 1));
+        }
+    }
+    EXPECT_GT(locked_kb, 0u);
+}

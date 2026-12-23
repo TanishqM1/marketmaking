@@ -62,7 +62,7 @@ Market::Market(memory::HugepageAllocator& allocator, std::span<const StockConfig
         }
         std::construct_at(books + i, allocator.allocate_memory(Book::book_bytes_required(stock)), stock);
         m_locate_to_index[stock.locate] = static_cast<std::uint16_t>(i);
-        // ">> 6" is shift right 6 bytes. |11001000| becomes |00000011|
+        // ">> 6" is shift right 6 bits. |11001000| becomes |00000011|
         // this tells us which of the 1024 words belongs to THIS locate.
 
         // "& 63" is bitwise AND with 63.

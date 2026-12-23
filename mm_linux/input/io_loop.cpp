@@ -18,7 +18,7 @@ void io_loop(UDP_Receiver& receiver, ring::PacketRing& ring, std::stop_token sto
 {
     while (true)
     {
-        // fetch the next available frame. unless it's empty (in which canse we just end the progrma and go into error handling / recovery)
+        // fetch the next available frame. if it's empty the ring is full: drop the packet (TODO(#41): shut down + recovery)
         std::span<std::byte> frame = ring.spsc_writer_frame();
         if (frame.empty()) [[unlikely]]
         {

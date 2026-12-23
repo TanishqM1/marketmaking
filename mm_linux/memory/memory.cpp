@@ -16,8 +16,9 @@
  *        construct<T>(args...)   build a T in the next piece and return it: for the objects the
  *                                hot threads read on every packet (the ring's head / tail, the
  *                                market's tables), so they sit on the hugepage, not main's stack.
- *                                skips ahead to alignof(T) first (PacketRing wants 128 B even
- *                                where kCacheLine is 64). T must be trivially destructible:
+ *                                starts on max(alignof(T), kFalseSharingAlign) and takes whole
+ *                                kFalseSharingAlign (128 B) blocks, so no other object shares its
+ *                                lines on any machine. T must be trivially destructible:
  *                                nothing here is destroyed, the region goes away with the mapping.
  *
  *        [ ring slots | PacketRing | Market | traded bitmap | locate table | books | book 0 map, pool, levels | ... | ...free... ]
