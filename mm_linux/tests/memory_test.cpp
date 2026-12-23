@@ -6,7 +6,9 @@
  *   more pages than reserved  ->  system_error (the "reserve them" hint)
  *   HugepageAllocator         ->  pieces back to back; not whole cache lines / misaligned region -> invalid_argument;
  *                                out of room -> length_error
- *   check_hugepage_region     ->  passes on a HugePageRegion; throws on a plain array, or on part of the region
+ *   region{1 GB} in /proc/self/smaps  ->  one 1 GB mapping, KernelPageSize 1 GB (hugetlb: never swapped),
+ *                                        Private_Hugetlb 1 GB (every page resident: MAP_POPULATE prefaulted it).
+ *                                        Locked: is always 0 for hugetlb, even under mlockall, so it isn't checked.
  *
  * Needs one free 1 GB page (setup reserves two: one for mm, one for tests).
  * The lock test is skipped under AddressSanitizer: ASan reserves terabytes of
@@ -18,8 +20,10 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <fstream>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 
 using namespace mm::memory;
@@ -108,22 +112,67 @@ TEST(HugepageAllocator, OutOfRoomThrows)
     EXPECT_THROW((void)allocator.allocate_memory(mm::kCacheLine), std::length_error);
 }
 
-TEST(CheckHugepageRegion, PassesOnAHugePageRegion)
+namespace
+{
+struct SmapsEntry
+{
+    std::uint64_t bytes{0};
+    std::uint64_t page_kb{0};
+    std::uint64_t hugetlb_kb{0};
+};
+
+// the /proc/self/smaps block of the mapping that starts at `start`; all zero if there is none.
+//   f73e80000000-f73ec0000000 rw-p 00000000 00:11 105257   /anon_hugepage (deleted)
+//   KernelPageSize:  1048576 kB
+//   Private_Hugetlb: 1048576 kB
+SmapsEntry smaps_of(const void* start)
+{
+    SmapsEntry    entry;
+    bool          inside = false;
+    std::ifstream smaps{"/proc/self/smaps"};
+    std::string   line;
+    while (std::getline(smaps, line))
+    {
+        std::size_t dash  = line.find('-');
+        std::size_t space = line.find(' ');
+        bool        header = dash != std::string::npos && space != std::string::npos && dash < space &&
+                      line.find(':') > space;
+        if (header)
+        {
+            if (inside)
+            {
+                break;
+            }
+            std::uint64_t from = std::stoull(line.substr(0, dash), nullptr, 16);
+            std::uint64_t to   = std::stoull(line.substr(dash + 1, space - dash - 1), nullptr, 16);
+            if (from == reinterpret_cast<std::uintptr_t>(start))
+            {
+                inside      = true;
+                entry.bytes = to - from;
+            }
+            continue;
+        }
+        if (inside && line.starts_with("KernelPageSize:"))
+        {
+            entry.page_kb = std::stoull(line.substr(line.find(':') + 1));
+        }
+        if (inside && line.starts_with("Private_Hugetlb:"))
+        {
+            entry.hugetlb_kb = std::stoull(line.substr(line.find(':') + 1));
+        }
+    }
+    return entry;
+}
+} // namespace
+
+TEST(HugePageRegion, BackedBy1GbPagesAllResident)
 {
     HugePageRegion region{ONE_GB};
-    EXPECT_NO_THROW(check_hugepage_region(region.bytes()));
-}
+    SmapsEntry     entry = smaps_of(region.bytes().data());
 
-TEST(CheckHugepageRegion, PlainMemoryThrows)
-{
-    EXPECT_THROW(check_hugepage_region(g_plain), std::runtime_error);
-}
-
-TEST(CheckHugepageRegion, PartOfTheRegionThrows)
-{
-    HugePageRegion region{ONE_GB};
-    EXPECT_THROW(check_hugepage_region(region.bytes().first(ONE_GB / 2)), std::runtime_error);
-    EXPECT_THROW(check_hugepage_region(region.bytes().subspan(mm::kCacheLine)), std::runtime_error);
+    EXPECT_EQ(entry.bytes, ONE_GB);
+    EXPECT_EQ(entry.page_kb, ONE_GB / 1024);
+    EXPECT_EQ(entry.hugetlb_kb, ONE_GB / 1024);
 }
 
 #if !defined(MM_ASAN)

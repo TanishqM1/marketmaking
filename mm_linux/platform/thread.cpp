@@ -1,5 +1,5 @@
 /*
- * platform/thread: pin_current_thread, pin_thread, name_thread.
+ * platform/thread: pin_current_thread, name_current_thread.
  *
  *   core >= CPU_SETSIZE  ->  throw invalid_argument (CPU_SET would write out of bounds)
  *   cpu_set_t = { core }  ->  pthread_setaffinity_np(handle, set)
@@ -10,9 +10,8 @@
  *   pthread_setname_np(handle, name)  ->  error -> throw system_error
  *                                         (ERANGE: over 15 chars; Linux keeps 16 bytes including the '\0')
  *
- * pin_current_thread passes pthread_self(); pin_thread / name_thread pass the
- * jthread's native_handle() (its pthread_t). The pthread_* calls return the error
- * code itself (they do not set errno).
+ * Both pass pthread_self() (the calling thread's pthread_t). The pthread_* calls
+ * return the error code itself (they do not set errno).
  */
 #include "platform/thread.hpp"
 
@@ -61,17 +60,13 @@ void pin_current_thread(unsigned core)
     pin(::pthread_self(), core);
 }
 
-// .native_handle returns the thread ID of a jthread.
-// pin() restricts a thread to a core ({thread : core} pair).
-void pin_thread(std::jthread& thread, unsigned core)
+void name_current_thread(std::string_view name)
 {
-    pin(thread.native_handle(), core);
-}
-
-void name_thread(std::jthread& thread, std::string_view name)
-{
+    
+    // copy chars from string_view into string & then c_str just returns a
+    // char pointer (char*) to the start of the string, needed for the pthread_setname_np in C.
     std::string terminated{name};
-    int         error = ::pthread_setname_np(thread.native_handle(), terminated.c_str());
+    int         error = ::pthread_setname_np(::pthread_self(), terminated.c_str());
     if (error != 0)
     {
         throw std::system_error(error, std::generic_category(), "pthread_setname_np (" + terminated + ")");

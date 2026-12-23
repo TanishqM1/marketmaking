@@ -9,6 +9,7 @@
  *
  *   Pipeline:
  *     threads ..................... "IO_THREAD" and "HOT_LOOP_THREAD" exist, each pinned to its one core
+ *                                   (they pin themselves just after the constructor returns, so the test waits)
  *     end to end .................. test sender --UDP--> IO_THREAD --ring--> HOT_LOOP_THREAD --> Book
  *                                   1000 adds then 500 deletes, 20 messages per packet ->
  *                                   500 orders left, best bid / ask right, no alerts
@@ -163,12 +164,12 @@ TEST(Pipeline, ThreadsAreNamedAndPinnedToTheirCores)
     input::UDP_Receiver receiver{PORT + 1};
     pipeline::Pipeline  pipeline{receiver, ring, traded.market, {.io = IO_CORE, .hot = HOT_CORE}};
 
-    cpu_set_t io_cores  = cores_of_thread("IO_THREAD");
-    cpu_set_t hot_cores = cores_of_thread("HOT_LOOP_THREAD");
-    EXPECT_EQ(CPU_COUNT(&io_cores), 1);
-    EXPECT_TRUE(CPU_ISSET(IO_CORE, &io_cores));
-    EXPECT_EQ(CPU_COUNT(&hot_cores), 1);
-    EXPECT_TRUE(CPU_ISSET(HOT_CORE, &hot_cores));
+    auto pinned_to = [](const std::string& name, unsigned core) {
+        cpu_set_t cores = cores_of_thread(name);
+        return CPU_COUNT(&cores) == 1 && CPU_ISSET(core, &cores);
+    };
+    EXPECT_TRUE(wait_until([&] { return pinned_to("IO_THREAD", IO_CORE); }, TIMEOUT_S));
+    EXPECT_TRUE(wait_until([&] { return pinned_to("HOT_LOOP_THREAD", HOT_CORE); }, TIMEOUT_S));
 
     pipeline::Alerts alerts = pipeline.stop();
     EXPECT_FALSE(alerts.io);

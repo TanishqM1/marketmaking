@@ -14,7 +14,7 @@
  *                                bytes not whole cache lines .... throw invalid_argument
  *                                bytes > what's left ............ throw length_error
  *
- *        [ buffer | ring | locate table | map 0 | map 1 | ...free... ]
+ *        [ ring | traded bitmap | locate table | books | book 0 map, pool, levels | ... | ...free... ]
  *          each piece is one allocate_memory() call, in that order. every piece is whole
  *          cache lines, so each one starts on a line and there are no gaps between them.
  *

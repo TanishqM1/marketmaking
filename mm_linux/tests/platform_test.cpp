@@ -1,11 +1,11 @@
 /*
- * platform_test: pin_current_thread, pin_thread, name_thread.
+ * platform_test: pin_current_thread, name_current_thread.
  *
  *   pin to core 0          ->  affinity mask is exactly {0}, and we're running on 0
  *   core 1000 (not real)   ->  system_error
  *   core >= CPU_SETSIZE    ->  invalid_argument
- *   pin_thread(t, 0)       ->  t's affinity mask is exactly {0}
- *   name_thread(t, name)   ->  pthread_getname_np reads it back; 16+ chars -> system_error (Linux refuses)
+ *   name_current_thread    ->  pthread_getname_np reads it back; 16+ chars -> system_error (Linux refuses)
+ *                              (run on a fresh thread, so the test process keeps its own name)
  */
 #include "platform/thread.hpp"
 
@@ -15,7 +15,6 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -44,51 +43,32 @@ TEST(PinCurrentThread, CoreOutOfRangeThrows)
     EXPECT_THROW(pin_current_thread(CPU_SETSIZE), std::invalid_argument);
 }
 
-namespace
+TEST(NameCurrentThread, NameReadsBack)
 {
-// a thread that idles until the test is done with it.
-std::jthread idle_thread()
+    std::string  name;
+    std::jthread thread{[&name] {
+        name_current_thread("HOT_LOOP_THREAD");
+        std::array<char, 16> buffer{};
+        ::pthread_getname_np(::pthread_self(), buffer.data(), buffer.size());
+        name = buffer.data();
+    }};
+    thread.join();
+    EXPECT_EQ(name, "HOT_LOOP_THREAD");
+}
+
+TEST(NameCurrentThread, TooLongThrows)
 {
-    return std::jthread{[](std::stop_token stop) {
-        while (!stop.stop_requested())
+    bool         threw = false;
+    std::jthread thread{[&threw] {
+        try
         {
-            std::this_thread::yield();
+            name_current_thread("SIXTEEN_CHARS_XX");
+        }
+        catch (const std::system_error&)
+        {
+            threw = true;
         }
     }};
-}
-} // namespace
-
-TEST(PinThread, PinsAnotherThreadToOneCore)
-{
-    std::jthread thread = idle_thread();
-    pin_thread(thread, 0);
-
-    cpu_set_t cores;
-    CPU_ZERO(&cores);
-    ASSERT_EQ(::pthread_getaffinity_np(thread.native_handle(), sizeof(cores), &cores), 0);
-    EXPECT_EQ(CPU_COUNT(&cores), 1);
-    EXPECT_TRUE(CPU_ISSET(0, &cores));
-}
-
-TEST(PinThread, MissingCoreThrows)
-{
-    std::jthread thread = idle_thread();
-    EXPECT_THROW(pin_thread(thread, 1000), std::system_error);
-    EXPECT_THROW(pin_thread(thread, CPU_SETSIZE), std::invalid_argument);
-}
-
-TEST(NameThread, NameReadsBack)
-{
-    std::jthread thread = idle_thread();
-    name_thread(thread, "HOT_LOOP_THREAD");
-
-    std::array<char, 16> name{};
-    ASSERT_EQ(::pthread_getname_np(thread.native_handle(), name.data(), name.size()), 0);
-    EXPECT_EQ(std::string{name.data()}, "HOT_LOOP_THREAD");
-}
-
-TEST(NameThread, TooLongThrows)
-{
-    std::jthread thread = idle_thread();
-    EXPECT_THROW(name_thread(thread, "SIXTEEN_CHARS_XX"), std::system_error);
+    thread.join();
+    EXPECT_TRUE(threw);
 }
