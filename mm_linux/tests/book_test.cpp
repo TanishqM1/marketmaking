@@ -9,8 +9,8 @@
  *   X / E                  ->  shrink in place (keeps time priority); at 0 the order is removed
  *   D                      ->  unlinks from head, middle, tail
  *   U                      ->  old ref removed, new ref at the BACK (same price too), side kept;
- *                              new order is added before the old is removed, so best moves
- *                              straight to it (better), stays (same), or stops at it (worse)
+ *                              best moves to it (better), stays (same), or stops at it (worse);
+ *                              with every slot taken, the new order reuses the old one's slot
  *   random 64-bit refs     ->  work like small ones (refs are only unique, not dense or increasing)
  *   free list              ->  the last freed slot is reused first
  *   duplicate ref          ->  second add ignored: no slot taken, level unchanged
@@ -384,6 +384,24 @@ TEST(Book, ReplaceAtNewPriceMovesLevelAndKeepsSide)
     EXPECT_EQ(walk(book, Side::Sell, 518), (Line{{20, 50}}));
     EXPECT_EQ((*book.order(20)).side, Side::Sell);
     EXPECT_EQ(best_level(book, Side::Sell), 518u);
+}
+
+TEST(Book, ReplaceWithEverySlotTakenReusesTheOldSlot)
+{
+    Book book = make_book({.locate = 1, .close_price = 1'000'000, .tick = TICK, .levels = LEVELS, .max_orders = 4});
+    add(book, 1, Side::Buy, 500, 10);
+    add(book, 2, Side::Buy, 500, 20);
+    add(book, 3, Side::Sell, 520, 30);
+    add(book, 4, Side::Sell, 520, 40);
+    std::uint32_t old_slot = slot_of(book, 1);
+
+    book.replace({.old_ref = 1, .new_ref = 100, .shares = 15, .price = price_at(501)});
+    EXPECT_EQ(book.order_count(), 4u);
+    EXPECT_EQ(book.order(1), nullptr);
+    EXPECT_EQ(slot_of(book, 100), old_slot);
+    EXPECT_EQ(walk(book, Side::Buy, 501, {{old_slot, 100}}), (Line{{100, 15}}));
+    EXPECT_EQ(best_level(book, Side::Buy), 501u);
+    EXPECT_EQ(book.best_bid().qty, 15u);
 }
 
 // ---------------------------------------------------------------------------------------------

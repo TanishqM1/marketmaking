@@ -6,6 +6,8 @@
  *   more pages than reserved  ->  system_error (the "reserve them" hint)
  *   HugepageAllocator         ->  pieces back to back; not whole cache lines / misaligned region -> invalid_argument;
  *                                out of room -> length_error
+ *                                construct<T>: built in place at alignof(T) (skips ahead if needed),
+ *                                takes whole cache lines
  *   region{1 GB} in /proc/self/smaps  ->  one 1 GB mapping, KernelPageSize 1 GB (hugetlb: never swapped),
  *                                        Private_Hugetlb 1 GB (every page resident: MAP_POPULATE prefaulted it).
  *                                        Locked: is always 0 for hugetlb, even under mlockall, so it isn't checked.
@@ -72,7 +74,12 @@ TEST(HugePageRegion, MorePagesThanReservedThrows)
 
 namespace
 {
-alignas(mm::kCacheLine) std::byte g_plain[4096];
+alignas(256) std::byte g_plain[4096];
+
+struct alignas(256) Wide
+{
+    std::uint64_t value;
+};
 } // namespace
 
 TEST(HugepageAllocator, PiecesAreBackToBack)
@@ -87,6 +94,17 @@ TEST(HugepageAllocator, PiecesAreBackToBack)
     EXPECT_EQ(c.data(), b.data() + b.size());
     EXPECT_EQ(b.size(), 3 * mm::kCacheLine);
     EXPECT_EQ(allocator.remaining(), sizeof(g_plain) - 5 * mm::kCacheLine);
+}
+
+TEST(HugepageAllocator, ConstructSkipsToTheTypesAlignment)
+{
+    HugepageAllocator allocator{g_plain};
+    (void)allocator.allocate_memory(mm::kCacheLine);
+
+    Wide& wide = allocator.construct<Wide>(Wide{.value = 42});
+    EXPECT_EQ(reinterpret_cast<std::byte*>(&wide), g_plain + 256);
+    EXPECT_EQ(wide.value, 42u);
+    EXPECT_EQ(allocator.remaining(), sizeof(g_plain) - 2 * 256);
 }
 
 TEST(HugepageAllocator, NotWholeCacheLinesThrows)

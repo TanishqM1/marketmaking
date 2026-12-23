@@ -16,6 +16,8 @@
  *        add      -> joins at tail          (A, F, and the new half of U)
  *        reduce   -> shrinks in place       (E, C, X); at 0 it is removed
  *        remove   -> unlinks from anywhere  (D, and the old half of U)
+ *        U = remove the old order, then add the new one: the new order reuses the slot the old
+ *        one just freed (LIFO), so U works even when every slot is taken.
  *
  *   window: level_zero_price = close (rounded down to the tick) - levels/2 ticks, or 0.
  *   price -> level:  x = price - level_zero_price,  level = (x * magic) >> shift   (PriceToLevel)
@@ -236,9 +238,9 @@ class alignas(kCacheLine) Book
         OrderMapEntry* found = m_order_map.find(order.old_ref);
         std::uint32_t  slot  = (*found).record_slot;
         Side           side  = m_order_records[slot].side;
-        add({.ref = order.new_ref, .shares = order.shares, .price = order.price, .side = side});
         m_order_map.erase(found);
         remove_order_at(slot);
+        add({.ref = order.new_ref, .shares = order.shares, .price = order.price, .side = side});
     }
 
     // getter for best_bid/ask. first it resolves the index in the array "m_best_level"

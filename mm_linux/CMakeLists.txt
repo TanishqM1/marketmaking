@@ -21,7 +21,7 @@ if(MM_NATIVE)
     endif()
 endif()
 
-# link-time optimisation: lets main -> process_packet inline across files. Off by default (slower builds).
+# link-time optimisation: lets hot_loop -> process_packet inline across files. Off by default (slower builds).
 option(MM_LTO "link-time optimisation for Release builds" OFF)
 if(MM_LTO)
     include(CheckIPOSupported)
@@ -75,6 +75,9 @@ target_link_options(mm PRIVATE -Wl,-z,now)
 enable_testing()
 find_package(GTest REQUIRED)
 include(GoogleTest)
+# list each binary's tests when ctest runs, not at build time: a TSan binary aborts outside
+# `setarch -R` (or vm.mmap_rnd_bits=28), and a build must not depend on that.
+set(CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE PRE_TEST)
 
 add_executable(itch_test tests/itch_test.cpp)
 target_link_libraries(itch_test PRIVATE itch GTest::gtest_main)
@@ -82,7 +85,8 @@ gtest_discover_tests(itch_test)
 
 add_executable(memory_test tests/memory_test.cpp)
 target_link_libraries(memory_test PRIVATE memory GTest::gtest_main)
-gtest_discover_tests(memory_test)
+# each HugePageRegion test maps a 1 GB page and only 2 are reserved: never run them side by side (ctest -j).
+gtest_discover_tests(memory_test PROPERTIES RESOURCE_LOCK hugepage_1g)
 
 add_executable(ring_test tests/ring_test.cpp)
 target_link_libraries(ring_test PRIVATE ring Threads::Threads GTest::gtest_main)

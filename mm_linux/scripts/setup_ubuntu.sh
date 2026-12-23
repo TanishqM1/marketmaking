@@ -26,6 +26,10 @@ kernel.perf_event_paranoid = 1
 kernel.kptr_restrict = 0
 net.core.rmem_max = 33554432
 net.core.wmem_max = 33554432
+# memory compaction never moves locked (mlockall) pages: a moved page faults on its next touch.
+vm.compact_unevictable_allowed = 0
+# ThreadSanitizer aborts with more address randomization than this (the default is 32 / 33).
+vm.mmap_rnd_bits = 28
 EOF
 sysctl --system > /dev/null
 

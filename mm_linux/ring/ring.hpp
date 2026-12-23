@@ -238,26 +238,13 @@ class PacketRing
 // once I run this on my main PC (windows) with a linux VM,
 // or just normal kernel bypass, I will implement the template metagrogamming version of it, just for clarity, real-word use.
 
-// TEMPLATE VERSION: N (= the slot count, how many packets the ring holds, e.g. RING_SLOTS = 4096)
-// fixed at compile time instead of passed in at startup.
-//   + the mask is a literal in the machine code (i & 4095), and a bad N fails to compile.
-//   - N can't come from the config file (#44) without a rebuild; the speed gain over
-//     `index & m_mask` is likely unmeasurable (both are one AND instruction).
+// ==========================================================================================
+// ALTERNATIVE DESIGN: template <std::size_t N> class PacketRing, the slot count fixed at
+// compile time. The mask is a literal in the machine code (i & 4095), and a bad N fails to
+// compile (static_assert).
 //
-// template <std::size_t N>
-// class PacketRing
-// {
-//     static_assert(N > 0 && (N & (N - 1)) == 0, "N must be a power of two");
-//
-//   public:
-//     [[nodiscard]] static constexpr std::size_t bytes_required(std::size_t slot_size) noexcept;
-//     PacketRing(std::span<std::byte> memory, std::size_t slot_size);
-//
-//     [[nodiscard]] static constexpr std::size_t slot_count() noexcept { return N; }
-//     [[nodiscard]] static constexpr std::size_t slot(std::uint64_t index) noexcept { return index & (N - 1); }
-//     ...
-//     // the whole body moves into this header: templates must be visible where they're used.
-// };
-//
-// usage:  mm::ring::PacketRing<mm::RING_SLOTS> ring{memory, mm::SLOT_SIZE};
+// NOT CHOSEN BECAUSE:
+//   - N can't come from the config file (#44) without a rebuild.
+//   - the gain over `index & m_mask` is likely unmeasurable: both are one AND instruction.
+// ==========================================================================================
 } // namespace mm::ring

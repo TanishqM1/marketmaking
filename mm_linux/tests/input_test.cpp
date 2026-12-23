@@ -11,6 +11,7 @@
  *     2-slot ring, no reader . 2 committed, the 3rd dropped (read out of the socket)
  *
  * Each test binds its own port so tests never see each other's packets.
+ * UDP_Receiver can't be copied (static_assert): a copy would close the same fd twice.
  */
 #include "input/input.hpp"
 #include "input/io_loop.hpp"
@@ -22,6 +23,7 @@
 
 #include <cstdint>
 #include <stop_token>
+#include <type_traits>
 #include <vector>
 
 using namespace mm;
@@ -35,6 +37,9 @@ namespace
 constexpr std::size_t SLOT       = 2048;
 constexpr std::size_t RING_SLOTS = 8;
 constexpr int         TIMEOUT_S  = 1;
+
+static_assert(!std::is_copy_constructible_v<UDP_Receiver> && !std::is_copy_assignable_v<UDP_Receiver>,
+              "a copy would close the same socket twice");
 
 alignas(kCacheLine) std::byte g_ring_memory[RING_SLOTS * SLOT];
 alignas(kCacheLine) std::byte g_buffer[SLOT];

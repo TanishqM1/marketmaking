@@ -13,10 +13,16 @@
  *        allocate_memory(bytes)  hand out the next `bytes`, move the start past them
  *                                bytes not whole cache lines .... throw invalid_argument
  *                                bytes > what's left ............ throw length_error
+ *        construct<T>(args...)   build a T in the next piece and return it: for the objects the
+ *                                hot threads read on every packet (the ring's head / tail, the
+ *                                market's tables), so they sit on the hugepage, not main's stack.
+ *                                skips ahead to alignof(T) first (PacketRing wants 128 B even
+ *                                where kCacheLine is 64). T must be trivially destructible:
+ *                                nothing here is destroyed, the region goes away with the mapping.
  *
- *        [ ring | traded bitmap | locate table | books | book 0 map, pool, levels | ... | ...free... ]
- *          each piece is one allocate_memory() call, in that order. every piece is whole
- *          cache lines, so each one starts on a line and there are no gaps between them.
+ *        [ ring slots | PacketRing | Market | traded bitmap | locate table | books | book 0 map, pool, levels | ... | ...free... ]
+ *          each piece is one allocate_memory() or construct() call, in that order. every piece is
+ *          whole cache lines, so each one starts on a line and there are no gaps between them.
  *
  *   lock_all_memory():  mlockall(MCL_CURRENT | MCL_FUTURE)
  *        MCL_CURRENT  lock + fault in everything mapped now

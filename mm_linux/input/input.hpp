@@ -38,9 +38,8 @@ class UDP_Receiver
     ~UDP_Receiver();
 
     // these two lines ensure that the constructor can NEVER be copied. Otherwise there's an error (two sockets, same port).
-    // we don't really need it, it's more for code safety. It literally DELETES the constructor function from the class.
-      // UDP_Receiver(const UDP_Receiver&)            = delete;
-      // UDP_Receiver& operator=(const UDP_Receiver&) = delete;
+    UDP_Receiver(const UDP_Receiver&)            = delete;
+    UDP_Receiver& operator=(const UDP_Receiver&) = delete;
 
     // receive function, cannot discard the <span> that's returned!
     [[nodiscard]] std::span<const std::byte> receive(std::span<std::byte> buffer) noexcept;
