@@ -3,8 +3,8 @@
  * pipeline::Pipeline (the same wiring main() runs).
  *
  *   hot_loop alone (packets written into the ring by the test):
- *     add packet .................. reaches the book, no alert
- *     bad packet .................. alert; the messages before the bad one stay applied
+ *     add packet .................. reaches the book
+ *     bad packet .................. the messages before the bad one stay applied
  *     stop with packets queued .... the loop drains the ring before it returns
  *
  *   Pipeline:
@@ -12,7 +12,7 @@
  *                                   (they pin themselves just after the constructor returns, so the test waits)
  *     end to end .................. test sender --UDP--> IO_THREAD --ring--> HOT_LOOP_THREAD --> Book
  *                                   1000 adds then 500 deletes, 20 messages per packet ->
- *                                   500 orders left, best bid / ask right, no alerts
+ *                                   500 orders left, best bid / ask right
  *
  * Test config: the ring holds every packet the end-to-end test sends (static_assert), so
  * the test passes even if the hot thread falls behind (TSan, ctest -j).
@@ -87,7 +87,7 @@ bool wait_for_tail(const ring::PacketRing& ring, std::uint64_t count)
 
 LoopThread hot_thread(ring::PacketRing& ring, book::Market& market)
 {
-    return LoopThread{[&ring, &market](std::stop_token stop) { return hot::hot_loop(ring, market, stop); }};
+    return LoopThread{[&ring, &market](std::stop_token stop) { hot::hot_loop(ring, market, stop); }};
 }
 
 // the core set of this process's thread named `name` (from /proc/self/task/<tid>/comm); empty if none.
@@ -118,14 +118,14 @@ TEST(HotLoop, AddPacketReachesTheBook)
 
     push(ring, mold_packet(1, {add_order(1, 'B', 100, PRICE), add_order(2, 'S', 50, PRICE + 100)}));
     ASSERT_TRUE(wait_for_tail(ring, 1));
-    EXPECT_FALSE(hot.stop());
+    hot.stop();
 
     EXPECT_EQ(traded.book().best_bid().price, PRICE);
     EXPECT_EQ(traded.book().best_bid().qty, 100u);
     EXPECT_EQ(traded.book().best_ask().price, PRICE + 100);
 }
 
-TEST(HotLoop, BadPacketAlertsAndKeepsTheMessagesBeforeIt)
+TEST(HotLoop, BadPacketKeepsTheMessagesBeforeIt)
 {
     TestMarket       traded;
     ring::PacketRing ring{g_ring_memory, SLOTS, SLOT};
@@ -133,7 +133,7 @@ TEST(HotLoop, BadPacketAlertsAndKeepsTheMessagesBeforeIt)
 
     push(ring, mold_packet(1, {add_order(1, 'B', 100, PRICE), add_order(2, 'Z', 50, PRICE), add_order(3, 'B', 10, PRICE)}));
     ASSERT_TRUE(wait_for_tail(ring, 1));
-    EXPECT_TRUE(hot.stop());
+    hot.stop();
 
     EXPECT_EQ(traded.book().order_count(), 1u);
     EXPECT_NE(traded.book().order(1), nullptr);
@@ -150,7 +150,7 @@ TEST(HotLoop, StopDrainsTheRingFirst)
     }
 
     LoopThread hot = hot_thread(ring, traded.market);
-    EXPECT_FALSE(hot.stop());
+    hot.stop();
 
     EXPECT_EQ(traded.book().order_count(), 10u);
     EXPECT_EQ(traded.book().best_bid().qty, 100u);
@@ -162,7 +162,7 @@ TEST(Pipeline, ThreadsAreNamedAndPinnedToTheirCores)
     TestMarket          traded;
     ring::PacketRing    ring{g_ring_memory, SLOTS, SLOT};
     input::UDP_Receiver receiver{PORT + 1};
-    pipeline::Pipeline  pipeline{receiver, ring, traded.market, {.io = IO_CORE, .hot = HOT_CORE}};
+    pipeline::Pipeline  pipeline{receiver, ring, traded.market, IO_CORE, HOT_CORE};
 
     auto pinned_to = [](const std::string& name, unsigned core) {
         cpu_set_t cores = cores_of_thread(name);
@@ -171,9 +171,7 @@ TEST(Pipeline, ThreadsAreNamedAndPinnedToTheirCores)
     EXPECT_TRUE(wait_until([&] { return pinned_to("IO_THREAD", IO_CORE); }, TIMEOUT_S));
     EXPECT_TRUE(wait_until([&] { return pinned_to("HOT_LOOP_THREAD", HOT_CORE); }, TIMEOUT_S));
 
-    pipeline::Alerts alerts = pipeline.stop();
-    EXPECT_FALSE(alerts.io);
-    EXPECT_FALSE(alerts.hot);
+    pipeline.stop();
 }
 
 TEST(Pipeline, SocketToBookOverTwoThreads)
@@ -182,7 +180,7 @@ TEST(Pipeline, SocketToBookOverTwoThreads)
     ring::PacketRing    ring{g_ring_memory, SLOTS, SLOT};
     input::UDP_Receiver receiver{PORT};
     Sender              sender;
-    pipeline::Pipeline  pipeline{receiver, ring, traded.market, {.io = IO_CORE, .hot = HOT_CORE}};
+    pipeline::Pipeline  pipeline{receiver, ring, traded.market, IO_CORE, HOT_CORE};
 
     // adds: ref r is a buy at PRICE - (r % 10) ticks if r is odd, a sell at PRICE + 1 + (r % 10) ticks if even.
     std::uint64_t seq = 1;
@@ -216,10 +214,8 @@ TEST(Pipeline, SocketToBookOverTwoThreads)
     }
 
     ASSERT_TRUE(wait_for_tail(ring, PACKETS));
-    pipeline::Alerts alerts = pipeline.stop();
+    pipeline.stop();
 
-    EXPECT_FALSE(alerts.io);
-    EXPECT_FALSE(alerts.hot);
     // buys sit at PRICE - 1, 3, 5, 7, 9 ticks, 100 orders each; the best is the 100 refs with r % 10 == 1.
     EXPECT_EQ(traded.book().order_count(), ORDERS / 2);
     EXPECT_EQ(traded.book().best_bid().price, PRICE - 100);

@@ -4,16 +4,15 @@
  *
  *   +--> packet = ring.spsc_reader_peek()
  *   |        |
- *   |        +-- ring empty ........ stop requested? -> return alert
+ *   |        +-- ring empty ........ stop requested? -> return
  *   |        |
  *   |        +-- process_packet(packet, market)      parsed in place, in the ring slot
- *   |               false .......... alert   (messages before the bad one stay applied)
+ *   |               false .......... bad packet: the messages before the bad one stay
+ *   |                                applied (TODO(#41), TODO(#43))
  *   |        ring.spsc_reader_release()                (IO thread may reuse the slot)
  *   +-------+
  *
- * Runs until stop is requested and the ring is empty; returns the alert.
- * alert is sticky: false until the first bad packet, then true until the loop
- * returns it. stop is only checked when the ring is empty, so the loop drains every
+ * Runs until stop is requested and the ring is empty. stop is only checked when the ring is empty, so the loop drains every
  * packet the IO thread committed before it returns.
  */
 #pragma once
@@ -25,5 +24,5 @@
 
 namespace mm::hot
 {
-[[nodiscard]] bool hot_loop(ring::PacketRing& ring, book::Market& market, std::stop_token stop) noexcept;
+void hot_loop(ring::PacketRing& ring, book::Market& market, std::stop_token stop) noexcept;
 } // namespace mm::hot

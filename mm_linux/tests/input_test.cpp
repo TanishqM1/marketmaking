@@ -4,11 +4,11 @@
  *   receive(): 100 B -> span of 100 bytes;  nothing waiting / 0 B / 3000 B (oversized) -> empty span
  *   discard(): a packet waiting -> true and it's gone (the next receive gets the one after);  nothing -> false
  *   io_loop in a jthread, a test sender on 127.0.0.1:
- *     normal packets ......... land in the ring in order, bytes intact, no alert
- *     empty / oversized ...... skipped (the next packet takes slot 0), no alert (TODO(#43))
+ *     normal packets ......... land in the ring in order, bytes intact
+ *     empty / oversized ...... skipped (the next packet takes slot 0), TODO(#43)
  *     request_stop ........... the loop returns
  *   io_loop called directly with stop already requested (it returns once nothing is waiting):
- *     2-slot ring, no reader . 2 committed, the 3rd dropped, alert
+ *     2-slot ring, no reader . 2 committed, the 3rd dropped (read out of the socket)
  *
  * Each test binds its own port so tests never see each other's packets.
  */
@@ -64,7 +64,7 @@ bool wait_for_head(const ring::PacketRing& ring, std::uint64_t count)
 
 LoopThread io_thread(UDP_Receiver& receiver, ring::PacketRing& ring)
 {
-    return LoopThread{[&receiver, &ring](std::stop_token stop) { return io_loop(receiver, ring, stop); }};
+    return LoopThread{[&receiver, &ring](std::stop_token stop) { io_loop(receiver, ring, stop); }};
 }
 } // namespace
 
@@ -122,7 +122,7 @@ TEST(IoLoop, PacketsLandInTheRingInOrder)
     sender.send(30103, packet_of(100, 1));
     sender.send(30103, packet_of(1472, 2));
     ASSERT_TRUE(wait_for_head(ring, 2));
-    EXPECT_FALSE(io.stop());
+    io.stop();
 
     std::span<const std::byte> first = ring.spsc_reader_peek();
     ASSERT_EQ(first.size(), 100u);
@@ -149,7 +149,7 @@ TEST(IoLoop, EmptyAndOversizedAreSkipped)
     sender.send(30104, packet_of(3000, 9));
     sender.send(30104, packet_of(64, 7));
     ASSERT_TRUE(wait_for_head(ring, 1));
-    EXPECT_FALSE(io.stop());
+    io.stop();
 
     std::span<const std::byte> only = ring.spsc_reader_peek();
     ASSERT_EQ(only.size(), 64u);
@@ -158,7 +158,7 @@ TEST(IoLoop, EmptyAndOversizedAreSkipped)
     EXPECT_TRUE(ring.spsc_reader_peek().empty());
 }
 
-TEST(IoLoop, RingFullDropsWithAnAlert)
+TEST(IoLoop, RingFullDropsTheThirdPacket)
 {
     UDP_Receiver     receiver{30105};
     ring::PacketRing ring{g_ring_memory, 2, SLOT};
@@ -169,7 +169,7 @@ TEST(IoLoop, RingFullDropsWithAnAlert)
 
     std::stop_source stopped;
     stopped.request_stop();
-    EXPECT_TRUE(io_loop(receiver, ring, stopped.get_token()));
+    io_loop(receiver, ring, stopped.get_token());
 
     EXPECT_EQ(ring.head().load(), 2u);
     EXPECT_EQ(ring.spsc_reader_peek()[0], std::byte{1});
@@ -180,11 +180,11 @@ TEST(IoLoop, RingFullDropsWithAnAlert)
     EXPECT_TRUE(receiver.receive(g_buffer).empty());
 }
 
-TEST(IoLoop, StopWithNoTrafficReturnsNoAlert)
+TEST(IoLoop, StopWithNoTrafficReturns)
 {
     UDP_Receiver     receiver{30106};
     ring::PacketRing ring{g_ring_memory, RING_SLOTS, SLOT};
     LoopThread       io = io_thread(receiver, ring);
-    EXPECT_FALSE(io.stop());
+    io.stop();
     EXPECT_EQ(ring.head().load(), 0u);
 }

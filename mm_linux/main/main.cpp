@@ -9,8 +9,8 @@
  *      books, socket                                       │ ring
  *   3. Pipeline{...}  ───── starts ────►     HOT_LOOP_THREAD (core 1), loops forever:
  *   4. wait_for_stop_signal   (asleep)         peek -> process_packet -> books -> release
- *   5. pipeline.stop() ───── stops ─────►    both loops return their alert flag
- *   6. print_alerts, return 0
+ *   5. pipeline.stop() ───── stops ─────►    both loops return
+ *   6. return 0
  *
  * 1. Ctrl-C (SIGINT) and kill (SIGTERM) are blocked first, so they wait as "pending"
  *    instead of killing the process, and the two threads (created later) inherit the
@@ -49,21 +49,6 @@ void startup()
 }
 } // namespace mm
 
-namespace
-{
-void print_alerts(mm::pipeline::Alerts alerts)
-{
-    if (alerts.io)
-    {
-        std::cerr << "alert: IO_THREAD dropped packets (ring full)\n";
-    }
-    if (alerts.hot)
-    {
-        std::cerr << "alert: HOT_LOOP_THREAD saw bad packets\n";
-    }
-}
-} // namespace
-
 int main()
 {
     // TODO: make separate processes later. one with kernel bypass, one with recvfrom. The kernel bypass will be the main logic
@@ -92,12 +77,12 @@ int main()
         mm::platform::pin_current_thread(mm::MAIN_CORE);
 
         // make new threads, (pipeline pin thems to respective cores)
-        mm::pipeline::Pipeline pipeline{input, ring, market, {.io = mm::IO_CORE, .hot = mm::HOT_CORE}};
+        mm::pipeline::Pipeline pipeline{input, ring, market, mm::IO_CORE, mm::HOT_CORE};
         // enable the stop signals from actually killing the process.
         mm::platform::wait_for_stop_signal(stop_signals);
         // once there is a stop signal on the main thread (which otherwise is asleep)
         // then we teardown, stop pipeline and end process.
-        print_alerts(pipeline.stop());
+        pipeline.stop();
         return 0;
     }
     catch (const std::exception& e)

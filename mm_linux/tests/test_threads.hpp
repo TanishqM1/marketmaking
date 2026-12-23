@@ -4,7 +4,7 @@
  *   Sender ............... one UDP socket that sends test packets to 127.0.0.1:port
  *   wait_until(done, s) .. spins until done() is true or s seconds pass -> whether it became true
  *   LoopThread ........... runs a loop (io_loop / hot_loop) on a jthread; stop() requests stop,
- *                          joins and returns the loop's alert
+ *                          joins
  */
 #pragma once
 
@@ -65,21 +65,19 @@ class LoopThread
   public:
     template <class Loop>
     explicit LoopThread(Loop loop)
-        : m_thread{[this, loop = std::move(loop)](std::stop_token stop) { m_alert = loop(stop); }}
+        : m_thread{[loop = std::move(loop)](std::stop_token stop) { loop(stop); }}
     {
     }
     LoopThread(const LoopThread&)            = delete;
     LoopThread& operator=(const LoopThread&) = delete;
 
-    bool stop()
+    void stop()
     {
         m_thread.request_stop();
         m_thread.join();
-        return m_alert;
     }
 
   private:
-    bool         m_alert{false};
     std::jthread m_thread;
 };
 } // namespace mm::test

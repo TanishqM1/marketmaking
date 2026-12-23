@@ -14,9 +14,8 @@ namespace mm::input
 {
     // starting the producer thread (I/O work)
     // we need a receiver (port/socket), the ring buffer it will write into, and a stop flag that we must respect.
-bool io_loop(UDP_Receiver& receiver, ring::PacketRing& ring, std::stop_token stop) noexcept
+void io_loop(UDP_Receiver& receiver, ring::PacketRing& ring, std::stop_token stop) noexcept
 {
-    bool alert = false;
     while (true)
     {
         // fetch the next available frame. unless it's empty (in which canse we just end the progrma and go into error handling / recovery)
@@ -27,13 +26,12 @@ bool io_loop(UDP_Receiver& receiver, ring::PacketRing& ring, std::stop_token sto
             {
                 // if the ring is full
                 // TODO(#41): a dropped packet is a sequence gap -> gap recovery.
-                // TODO(#43): send a drop event to the telemetry thread instead of a sticky flag.
-                alert = true;
+                // TODO(#43): report the drop to the telemetry thread.
             }
             // if a stop was requested
             if (stop.stop_requested())
             {
-                return alert;
+                return;
             }
             continue;
         }
@@ -51,7 +49,7 @@ bool io_loop(UDP_Receiver& receiver, ring::PacketRing& ring, std::stop_token sto
         // TODO(#43): an empty span is also a 0-byte packet, an oversized one or a socket error; report those.
         if (stop.stop_requested())
         {
-            return alert;
+            return;
         }
     }
 }

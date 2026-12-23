@@ -4,18 +4,17 @@
  *
  *   +--> frame = ring.spsc_writer_frame()
  *   |        |
- *   |        +-- ring full: discard()   a packet was waiting -> dropped, alert
+ *   |        +-- ring full: discard()   a waiting packet is dropped (TODO(#41), TODO(#43))
  *   |        |
  *   |        +-- packet = receive(frame)
  *   |               not empty ........ spsc_writer_commit(packet.size())   (hot thread can see it)
- *   |               empty ............ stop requested? -> return alert
+ *   |               empty ............ stop requested? -> return
  *   +-------+
  *
  * receive() returns an empty span for "nothing waiting", and also for a 0-byte packet,
- * an oversized packet and a socket error: those are skipped without an alert, TODO(#43).
+ * an oversized packet and a socket error: those are skipped silently, TODO(#43).
  *
- * Runs until stop is requested and nothing is being committed; returns the alert.
- * alert is sticky: false until the first drop, then true until the loop returns it.
+ * Runs until stop is requested and nothing is being committed.
  * stop is never checked after a committed packet, so a packet in flight never pays
  * for it. With AF_XDP this loop becomes "poll the RX ring" (#40); the ring and the hot
  * loop don't change.
@@ -29,5 +28,5 @@
 
 namespace mm::input
 {
-[[nodiscard]] bool io_loop(UDP_Receiver& receiver, ring::PacketRing& ring, std::stop_token stop) noexcept;
+void io_loop(UDP_Receiver& receiver, ring::PacketRing& ring, std::stop_token stop) noexcept;
 } // namespace mm::input

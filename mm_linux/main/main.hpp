@@ -17,7 +17,7 @@
  *     +-- re-pin main to MAIN_CORE
  *     +-- Pipeline                 IO_THREAD, HOT_LOOP_THREAD: each pins + names itself, then loops
  *     +-- sigwait                  sleeps (no CPU) until Ctrl-C / kill
- *     +-- stop IO, join; stop hot (drains the ring), join; print alerts
+ *     +-- stop IO, join; stop hot (drains the ring), join
  *
  *   IO_THREAD (IO_CORE)        recvfrom -> ring frame -> commit        input/io_loop
  *   HOT_LOOP_THREAD (HOT_CORE) ring -> process_packet -> books         hot/hot_loop
