@@ -17,7 +17,10 @@
  *    block: only main ever receives them.
  * 2. Setup runs pinned to HOT_CORE so the hot memory is first touched from the hot core
  *    (on a multi-socket box that puts it on the hot core's NUMA node, #39); then main
- *    moves itself to MAIN_CORE.
+ *    moves itself to MAIN_CORE. mlockall(MCL_FUTURE) runs before the threads exist, so
+ *    their stacks are locked and filled in as they're created: no page faults later.
+ *    The ring and the market are built inside the hugepage (allocator.construct), not on
+ *    main's stack: the threads read their head / tail / table pointers on every packet.
  * 4. sigwait sleeps (no CPU) until one of those signals arrives, then unblocks them, so
  *    a second Ctrl-C kills the process if stopping ever hangs.
  *
@@ -33,8 +36,10 @@
 #include "platform/thread.hpp"
 #include "ring/ring.hpp"
 
+#include <cstddef>
 #include <exception>
 #include <iostream>
+#include <span>
 
 namespace mm
 {
@@ -45,13 +50,12 @@ void startup()
     // when these functions end so their effect on memory is already done.
     platform::pin_current_thread(HOT_CORE); // pin first: everything below (and the hugepage) is touched from the hot core
     memory::lock_all_memory(); // lock memory (no page faults!)
-    memory::prefault_stack<STACK_PREFAULT_SIZE>(); // map addresses in the TLB
 }
 } // namespace mm
 
 int main()
 {
-    // TODO: make separate processes later. one with kernel bypass, one with recvfrom. The kernel bypass will be the main logic
+    // TODO(#59, #60): make separate processes later. one with kernel bypass, one with recvfrom. The kernel bypass will be the main logic
     // and we need to implement **Multicast UDP**.
     try
     {
@@ -67,10 +71,10 @@ int main()
         mm::memory::HugePageRegion hugepages{mm::HOT_REGION_SIZE};
         mm::memory::HugepageAllocator allocator{hugepages.bytes()};
 
-        mm::ring::PacketRing ring{
-            allocator.allocate_memory(mm::ring::PacketRing::bytes_required(mm::RING_SLOTS, mm::SLOT_SIZE)), mm::RING_SLOTS,
-            mm::SLOT_SIZE};
-        mm::book::Market market{allocator, mm::STOCKS};
+        std::span<std::byte> ring_slots =
+            allocator.allocate_memory(mm::ring::PacketRing::bytes_required(mm::RING_SLOTS, mm::SLOT_SIZE));
+        mm::ring::PacketRing& ring   = allocator.construct<mm::ring::PacketRing>(ring_slots, mm::RING_SLOTS, mm::SLOT_SIZE);
+        mm::book::Market&     market = allocator.construct<mm::book::Market>(allocator, mm::STOCKS);
         mm::input::UDP_Receiver input{mm::INPUT_PORT};
 
         // pin main thread

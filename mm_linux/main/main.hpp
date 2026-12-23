@@ -9,10 +9,10 @@
  *   main() (core 0)
  *     |
  *     +-- block SIGINT / SIGTERM   every thread created after this inherits the block
- *     +-- startup()                pin to HOT_CORE + mlockall + prefault the stack
+ *     +-- startup()                pin to HOT_CORE + mlockall (MCL_FUTURE: thread stacks made later are locked too)
  *     +-- HugePageRegion           1 GB hugepage, prefaulted (memory_test proves it: 1 GB pages, all resident)
  *     +-- HugepageAllocator        hands out cache-aligned pieces of it, in order:
- *     |     PacketRing slots, Market
+ *     |     ring slots, PacketRing, Market (the objects themselves too, not just their tables)
  *     +-- UDP_Receiver             socket() + bind()
  *     +-- re-pin main to MAIN_CORE
  *     +-- Pipeline                 IO_THREAD, HOT_LOOP_THREAD: each pins + names itself, then loops
@@ -38,9 +38,6 @@ inline constexpr std::uint16_t INPUT_PORT         = 30001;
 // size of the hugepage region (1 GB = one 1 GB hugepage). all hot memory (the ring, the books) is carved from it.
 // TODO(#44): move to the config file.
 inline constexpr std::size_t   HOT_REGION_SIZE     = std::size_t{1} << 30;
-// bytes of the main thread's stack prefaulted at startup (4 MB), so the hot loop's calls never page-fault.
-// TODO(#44): move to the config file.
-inline constexpr std::size_t   STACK_PREFAULT_SIZE = 4 * 1024 * 1024;
 // how many packets can wait in the ring at once (power of two). not bytes: bytes = slots x SLOT_SIZE (8 MB).
 // TODO(#44): move to the config file.
 // TODO(#58): size it for p99 on the PC (a ring that fits in L2 keeps slots in cache).

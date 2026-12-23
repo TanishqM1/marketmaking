@@ -8,7 +8,9 @@
  * (backward-shift delete) breaks nothing.
  *
  *   home(ref) = (ref * 0x9E3779B97F4A7C15) >> (64 - log2(capacity))      Fibonacci hash
- *   find: start at home, walk forward (linear probing, wrapping) to the ref or an empty entry
+ *   probe: start at home, walk forward (linear probing, wrapping) to the ref or an empty entry
+ *        find   -> the ref's entry, or nullptr if probe stopped on an empty one
+ *        insert -> writes into that empty entry (probe stopping on the ref = duplicate, refused)
  *
  *   OrderMapEntry (16 B):  [ ref 8 B | record_slot 4 B | pad 4 B ]      empty = record_slot NO_SLOT
  *
@@ -64,30 +66,22 @@ class OrderMap
 
     [[nodiscard]] OrderMapEntry* find(std::uint64_t ref) noexcept
     {
-        std::size_t index = home(ref);
-        while (m_entries[index].record_slot != NO_SLOT)
+        OrderMapEntry& entry = m_entries[probe(ref)];
+        if (entry.record_slot == NO_SLOT)
         {
-            if (m_entries[index].ref == ref)
-            {
-                return &m_entries[index];
-            }
-            index = (index + 1) & m_mask;
+            return nullptr;
         }
-        return nullptr;
+        return &entry;
     }
 
     [[nodiscard]] const OrderMapEntry* find(std::uint64_t ref) const noexcept
     {
-        std::size_t index = home(ref);
-        while (m_entries[index].record_slot != NO_SLOT)
+        const OrderMapEntry& entry = m_entries[probe(ref)];
+        if (entry.record_slot == NO_SLOT)
         {
-            if (m_entries[index].ref == ref)
-            {
-                return &m_entries[index];
-            }
-            index = (index + 1) & m_mask;
+            return nullptr;
         }
-        return nullptr;
+        return &entry;
     }
 
     [[nodiscard]] bool insert(std::uint64_t ref, std::uint32_t slot) noexcept
@@ -96,14 +90,10 @@ class OrderMap
         {
             return false;
         }
-        std::size_t index = home(ref);
-        while (m_entries[index].record_slot != NO_SLOT)
+        std::size_t index = probe(ref);
+        if (m_entries[index].record_slot != NO_SLOT)
         {
-            if (m_entries[index].ref == ref)
-            {
-                return false;
-            }
-            index = (index + 1) & m_mask;
+            return false;
         }
         m_entries[index] = OrderMapEntry{.ref = ref, .record_slot = slot, .pad = 0};
         ++m_count;
@@ -131,6 +121,16 @@ class OrderMap
     void clear() noexcept;
 
   private:
+    [[nodiscard]] std::size_t probe(std::uint64_t ref) const noexcept
+    {
+        std::size_t index = home(ref);
+        while (m_entries[index].record_slot != NO_SLOT && m_entries[index].ref != ref)
+        {
+            index = (index + 1) & m_mask;
+        }
+        return index;
+    }
+
     OrderMapEntry* m_entries{nullptr};
     std::size_t m_capacity{0};
     std::size_t m_mask{0};

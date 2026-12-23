@@ -9,8 +9,9 @@
  *   X / E                  ->  shrink in place (keeps time priority); at 0 the order is removed
  *   D                      ->  unlinks from head, middle, tail
  *   U                      ->  old ref removed, new ref at the BACK (same price too), side kept;
- *                              best moves to it (better), stays (same), or stops at it (worse);
- *                              with every slot taken, the new order reuses the old one's slot
+ *                              new order is added before the old is removed, so best moves
+ *                              straight to it (better), stays (same), or stops at it (worse);
+ *                              with max_orders live, U adds into the spare slot (no crash)
  *   random 64-bit refs     ->  work like small ones (refs are only unique, not dense or increasing)
  *   free list              ->  the last freed slot is reused first
  *   duplicate ref          ->  second add ignored: no slot taken, level unchanged
@@ -234,6 +235,7 @@ TEST(Book, BadConfigThrows)
     EXPECT_THROW(make_book(bad([](StockConfig& s) { s.close_price = 0xFFFF'FF00; })), std::invalid_argument);
     EXPECT_THROW(make_book(bad([](StockConfig& s) { s.max_orders = 0; })), std::invalid_argument);
     EXPECT_THROW(static_cast<void>(Book::book_bytes_required(bad([](StockConfig& s) { s.max_orders = NO_SLOT; }))), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(Book::book_bytes_required(bad([](StockConfig& s) { s.max_orders = NO_SLOT - 1; }))), std::invalid_argument);
 
     std::span<std::byte> memory{g_memory};
     EXPECT_THROW((Book{memory.subspan(8), STOCK}), std::invalid_argument);
@@ -386,22 +388,26 @@ TEST(Book, ReplaceAtNewPriceMovesLevelAndKeepsSide)
     EXPECT_EQ(best_level(book, Side::Sell), 518u);
 }
 
-TEST(Book, ReplaceWithEverySlotTakenReusesTheOldSlot)
+TEST(Book, ReplaceWithMaxOrdersLiveUsesTheSpareSlot)
 {
     Book book = make_book({.locate = 1, .close_price = 1'000'000, .tick = TICK, .levels = LEVELS, .max_orders = 4});
     add(book, 1, Side::Buy, 500, 10);
     add(book, 2, Side::Buy, 500, 20);
     add(book, 3, Side::Sell, 520, 30);
     add(book, 4, Side::Sell, 520, 40);
-    std::uint32_t old_slot = slot_of(book, 1);
 
-    book.replace({.old_ref = 1, .new_ref = 100, .shares = 15, .price = price_at(501)});
-    EXPECT_EQ(book.order_count(), 4u);
-    EXPECT_EQ(book.order(1), nullptr);
-    EXPECT_EQ(slot_of(book, 100), old_slot);
-    EXPECT_EQ(walk(book, Side::Buy, 501, {{old_slot, 100}}), (Line{{100, 15}}));
+    std::uint64_t old_ref = 1;
+    for (std::uint64_t ref = 100; ref < 110; ++ref)
+    {
+        book.replace({.old_ref = old_ref, .new_ref = ref, .shares = 15, .price = price_at(501)});
+        EXPECT_EQ(book.order_count(), 4u);
+        EXPECT_EQ(book.order(old_ref), nullptr);
+        old_ref = ref;
+    }
     EXPECT_EQ(best_level(book, Side::Buy), 501u);
     EXPECT_EQ(book.best_bid().qty, 15u);
+    EXPECT_EQ(book.best_bid().count, 1u);
+    EXPECT_EQ(walk(book, Side::Buy, 500, slots_of(book, {2})), (Line{{2, 20}}));
 }
 
 // ---------------------------------------------------------------------------------------------

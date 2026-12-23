@@ -8,7 +8,8 @@
  *   book_bytes_required(stock), each piece rounded up to whole cache lines:
  *        [ order_map | order_records | bid levels | ask levels | bid nonempty_levels | ask nonempty_levels ]
  *        levels == 0 or not a multiple of 64 ............... throw invalid_argument
- *        max_orders == 0 or >= 2^32 - 1 .................... throw invalid_argument
+ *        max_orders == 0 or >= 2^32 - 2 .................... throw invalid_argument
+ *        order_records = max_orders + 1 (the spare slot U adds into before it removes)
  *        order_map capacity = power of two >= 2 * max_orders (load <= 0.5)
  *
  *   Book(memory, stock)
@@ -52,9 +53,9 @@ BookSize book_parts_size(const StockConfig& stock)
     {
         throw std::invalid_argument("book levels must be a positive multiple of 64");
     }
-    if (stock.max_orders == 0 || stock.max_orders >= NO_SLOT)
+    if (stock.max_orders == 0 || stock.max_orders >= NO_SLOT - 1)
     {
-        throw std::invalid_argument("book max_orders must be 1 .. 2^32 - 2");
+        throw std::invalid_argument("book max_orders must be 1 .. 2^32 - 3");
     }
     // 1 "word" is 64 bits, representing 64 levels.
     std::size_t words    = stock.levels / 64;
@@ -66,7 +67,7 @@ BookSize book_parts_size(const StockConfig& stock)
     return BookSize{
         .order_map_entries     = capacity,
         .order_map_bytes       = OrderMap::bytes_required(capacity),
-        .order_records_bytes   = next_cache_aligned_size(std::size_t{stock.max_orders} * sizeof(OrderRecordEntry)),
+        .order_records_bytes   = next_cache_aligned_size((std::size_t{stock.max_orders} + 1) * sizeof(OrderRecordEntry)),
         .levels_bytes          = next_cache_aligned_size(std::size_t{stock.levels} * sizeof(Level)),
         .nonempty_levels_bytes = next_cache_aligned_size(words * sizeof(std::uint64_t)),
     };
@@ -145,7 +146,7 @@ Book::Book(std::span<std::byte> memory, const StockConfig& stock)
 
     // create record map, initialize it with EMPTY entries, and also link free slots (via linked list chaining)
     m_order_records = reinterpret_cast<OrderRecordEntry*>(next);
-    init_free_record_slots(m_order_records, stock.max_orders);
+    init_free_record_slots(m_order_records, stock.max_orders + 1);
     // first free slot & advance bytes_used.
     m_next_free_record_slot = 0;
     next += size.order_records_bytes;

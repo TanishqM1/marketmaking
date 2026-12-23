@@ -2,19 +2,22 @@
 //   - the language requires it (stack array sizes), or
 //   - it makes hot-path code faster (constants, no virtual calls).
 
-// in this case, we are using a template for stack_prefaulting because we NEED to. (it's a requirement for known stack-based array sizing).
-
 #pragma once
 
+#include "platform/platform.hpp"
+
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <span>
+#include <type_traits>
+#include <utility>
 
 namespace mm::memory
 {
   // compile time constant for 1GB (1,073,741,824 bytes)
   // number of bytes mapped in each page.
-inline constexpr std::size_t ONE_GB          = std::size_t{1} << 30;
-inline constexpr std::size_t STACK_PAGE_SIZE = 4096;
+inline constexpr std::size_t ONE_GB = std::size_t{1} << 30;
 
 class HugePageRegion
 {
@@ -54,6 +57,34 @@ class HugepageAllocator
     [[nodiscard]] std::span<std::byte> allocate_memory(std::size_t bytes);
     [[nodiscard]] std::size_t          remaining() const noexcept { return m_free.size(); }
 
+    // requires 1 class 'T", then any # of additional classes.
+    // function creates a new "T" class, and returns reference to it. accepots
+    template <class T, class... Args>
+    [[nodiscard]] T& construct(Args&&... args)
+    {
+      // resolves to FALSE if class "T" has a destructor that will run.
+        static_assert(std::is_trivially_destructible_v<T>, "nothing in the region is destroyed: it goes away with the mapping");
+        // get pointer to start of free data, align it to the size of "T" (best practice).
+        // then if it exists,
+        std::size_t misalignment = reinterpret_cast<std::uintptr_t>(m_free.data()) % alignof(T);
+        if (misalignment != 0)
+        {
+            (void)allocate_memory(alignof(T) - misalignment);
+        }
+        // rounds up to nearest multiple of "kCacheLine", so we start objects
+        // on a new cache line, stopping false sharing.
+        std::size_t bytes = (sizeof(T) + kCacheLine - 1) / kCacheLine * kCacheLine;
+        
+        
+        // returning a reference
+        // construct_at is triggering pagefaults. to do this, we need a ptr to the beginning of 
+        // the free memory, for the "T" class.
+
+        // into construct_at, we pass in a type "T" pointer of the start of memory, where we allocate
+        // memory the size of T.
+        return *std::construct_at(reinterpret_cast<T*>(allocate_memory(bytes).data()), std::forward<Args>(args)...);
+    }
+
   private:
   // m_free is <ptr to start of free data, total remaining free data>.
     std::span<std::byte> m_free;
@@ -61,41 +92,4 @@ class HugepageAllocator
 
 // memory locking on startup
 void lock_all_memory();
-
-
-// used as "memory::prefault_stack<STACK_PREFAULT_SIZE>();" to specify HOW many bytes we want to prefault on the STACK
-// we use a template because in C++, stack-based array allocation sizes should be known at (compile time), which is what tempaltes do,
-// they force the memory decisions to be seen at compile time.
-// ============== FUNCTION START =================
-template <std::size_t BYTES>
-
-// prefaulting the main thread's STACK that is going to be used throughout the ENTIRE program (doing 4MB, although we do NOT anticipate using it all).
-// noinline makes sure the function runs in it's OWN stack frame, NOT inlined into the main function where it's called (since it'll be called
-// from the main startup). This ensures the stack space is released for reuse, but the pages stay mapped.
-[[gnu::noinline]] void prefault_stack() noexcept
-{
-    // we are making an byte array of size bytes. this claims the stack space, the loop below touches it lol
-    std::byte           stack[BYTES];
-    // pages is a POINTER to the start of that array (a byte pointer to the FIRST byte))
-    // volatile keyword = compiler keyword to ensure compile doesn't skip code (as this code is not seen as "important", but 
-    // without it the writes are deleted and nothing gets prefaulted!)
-    volatile std::byte* pages = stack;
-
-    for (std::size_t offset = 0; offset < BYTES; offset += STACK_PAGE_SIZE)
-    {
-      // skip by PAGE_SIZE so we touch each page exactly once (just by access)
-      // on a page fault, the ENTIRE page is brought in (the page the memory is at). we are deciding to touch the first one.
-        pages[offset] = std::byte{0};
-    }
-// ============== FUNCTION END ===================
-}
 } // namespace mm::memory
-
-
-
-// why use template for byte size in the prefault_stack function?
-
-// tempaltes are used for ALL compile-time decisions. Because we want to know the stack_size that is being prefaulted at COMPILE time,
-// we can force that with a template. we call that "template metaprogramming".
-
-// 
