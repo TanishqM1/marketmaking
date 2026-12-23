@@ -5,7 +5,7 @@
  *   core 1000 (not real)   ->  system_error
  *   core >= CPU_SETSIZE    ->  invalid_argument
  *   pin_thread(t, 0)       ->  t's affinity mask is exactly {0}
- *   name_thread(t, name)   ->  pthread_getname_np reads it back; "" or 16+ chars -> invalid_argument
+ *   name_thread(t, name)   ->  pthread_getname_np reads it back; 16+ chars -> system_error (Linux refuses)
  */
 #include "platform/thread.hpp"
 
@@ -87,9 +87,8 @@ TEST(NameThread, NameReadsBack)
     EXPECT_EQ(std::string{name.data()}, "HOT_LOOP_THREAD");
 }
 
-TEST(NameThread, EmptyOrTooLongThrows)
+TEST(NameThread, TooLongThrows)
 {
     std::jthread thread = idle_thread();
-    EXPECT_THROW(name_thread(thread, ""), std::invalid_argument);
-    EXPECT_THROW(name_thread(thread, "SIXTEEN_CHARS_XX"), std::invalid_argument);
+    EXPECT_THROW(name_thread(thread, "SIXTEEN_CHARS_XX"), std::system_error);
 }

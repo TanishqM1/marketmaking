@@ -33,7 +33,7 @@
  *
  * Moving packets through it:
  *
- *   writer (tests now; fake NIC later)              reader (hot thread, core 1)
+ *   writer (IO_THREAD, core 2)                      reader (HOT_LOOP_THREAD, core 1)
  *     f = spsc_writer_frame()   {} if full            p = spsc_reader_peek()    {} if empty
  *     write packet into f                             process_packet(p)         (in place)
  *     spsc_writer_commit(len)   length -> header,     spsc_reader_release()     tail++ (release)
@@ -58,9 +58,9 @@
  *   line 3  m_reader_tail, m_cached_head            reader only
  *   line 4  m_slots, m_slot_count, m_mask, m_slot_size   read-only after construction
  *
- * Nothing writes the ring at runtime yet: the writer thread (fake NIC) comes with the
- * input I/O work. With AF_XDP the kernel's RX ring (descriptors into UMEM) replaces
- * this ring on the input path, TODO(#40).
+ * At runtime input/io_loop is the writer (recvfrom straight into the frame) and
+ * hot/hot_loop is the reader. With AF_XDP the kernel's RX ring (descriptors into UMEM)
+ * replaces this ring on the input path, TODO(#40).
  */
 #pragma once
 
