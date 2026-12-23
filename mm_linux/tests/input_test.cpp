@@ -1,10 +1,10 @@
 /*
  * input_test: UDP_Receiver::receive and the IO_THREAD loop over a real loopback socket.
  *
- *   receive(): nothing waiting -> Nothing;  100 B -> Packet, 100;  0 B -> Empty;  3000 B -> Oversized
+ *   receive(): 100 B -> span of 100 bytes;  nothing waiting / 0 B / 3000 B (oversized) -> empty span
  *   io_loop in a jthread, a test sender on 127.0.0.1:
  *     normal packets ......... land in the ring in order, bytes intact, no alert
- *     empty / oversized ...... skipped (the next packet takes slot 0), alert
+ *     empty / oversized ...... skipped (the next packet takes slot 0), no alert (TODO(#43))
  *     request_stop ........... the loop returns
  *   io_loop called directly with stop already requested (it returns once nothing is waiting):
  *     2-slot ring, no reader . 2 committed, the 3rd dropped, alert
@@ -43,17 +43,17 @@ std::vector<std::byte> packet_of(std::size_t size, std::uint8_t fill)
     return std::vector<std::byte>(size, static_cast<std::byte>(fill));
 }
 
-// polls until a packet (or anything but Nothing) arrives, or the timeout passes.
-ReceiveResult receive_waiting(UDP_Receiver& receiver, std::span<std::byte> buffer)
+// polls until a non-empty packet arrives, or the timeout passes.
+std::span<const std::byte> receive_waiting(UDP_Receiver& receiver, std::span<std::byte> buffer)
 {
-    ReceiveResult result{.status = ReceiveStatus::Nothing, .length = 0};
+    std::span<const std::byte> packet;
     wait_until(
         [&] {
-            result = receiver.receive(buffer);
-            return result.status != ReceiveStatus::Nothing;
+            packet = receiver.receive(buffer);
+            return !packet.empty();
         },
         TIMEOUT_S);
-    return result;
+    return packet;
 }
 
 bool wait_for_head(const ring::PacketRing& ring, std::uint64_t count)
@@ -70,27 +70,29 @@ LoopThread io_thread(UDP_Receiver& receiver, ring::PacketRing& ring)
 TEST(Receive, NothingWaiting)
 {
     UDP_Receiver receiver{30101};
-    EXPECT_EQ(receiver.receive(g_drop_buffer).status, ReceiveStatus::Nothing);
+    EXPECT_TRUE(receiver.receive(g_drop_buffer).empty());
 }
 
-TEST(Receive, PacketEmptyAndOversized)
+TEST(Receive, PacketThenEmptyAndOversizedComeBackEmpty)
 {
     UDP_Receiver receiver{30102};
     Sender       sender;
 
     sender.send(30102, packet_of(100, 0xAB));
-    ReceiveResult packet = receive_waiting(receiver, g_drop_buffer);
-    EXPECT_EQ(packet.status, ReceiveStatus::Packet);
-    EXPECT_EQ(packet.length, 100u);
-    EXPECT_EQ(g_drop_buffer[99], std::byte{0xAB});
+    std::span<const std::byte> packet = receive_waiting(receiver, g_drop_buffer);
+    ASSERT_EQ(packet.size(), 100u);
+    EXPECT_EQ(packet.data(), g_drop_buffer);
+    EXPECT_EQ(packet[99], std::byte{0xAB});
 
+    // 0 B and 3000 B, then a 64 B marker: once the marker arrives, the two before it were read.
     sender.send(30102, {});
-    EXPECT_EQ(receive_waiting(receiver, g_drop_buffer).status, ReceiveStatus::Empty);
-
     sender.send(30102, packet_of(3000, 0x01));
-    EXPECT_EQ(receive_waiting(receiver, g_drop_buffer).status, ReceiveStatus::Oversized);
+    sender.send(30102, packet_of(64, 0x02));
+    std::span<const std::byte> marker = receive_waiting(receiver, g_drop_buffer);
+    ASSERT_EQ(marker.size(), 64u);
+    EXPECT_EQ(marker[0], std::byte{0x02});
 
-    EXPECT_EQ(receiver.receive(g_drop_buffer).status, ReceiveStatus::Nothing);
+    EXPECT_TRUE(receiver.receive(g_drop_buffer).empty());
 }
 
 TEST(IoLoop, PacketsLandInTheRingInOrder)
@@ -119,7 +121,7 @@ TEST(IoLoop, PacketsLandInTheRingInOrder)
     EXPECT_TRUE(ring.spsc_reader_peek().empty());
 }
 
-TEST(IoLoop, EmptyAndOversizedAreSkippedWithAnAlert)
+TEST(IoLoop, EmptyAndOversizedAreSkipped)
 {
     UDP_Receiver     receiver{30104};
     ring::PacketRing ring{g_ring_memory, RING_SLOTS, SLOT};
@@ -130,7 +132,7 @@ TEST(IoLoop, EmptyAndOversizedAreSkippedWithAnAlert)
     sender.send(30104, packet_of(3000, 9));
     sender.send(30104, packet_of(64, 7));
     ASSERT_TRUE(wait_for_head(ring, 1));
-    EXPECT_TRUE(io.stop());
+    EXPECT_FALSE(io.stop());
 
     std::span<const std::byte> only = ring.spsc_reader_peek();
     ASSERT_EQ(only.size(), 64u);
@@ -158,7 +160,7 @@ TEST(IoLoop, RingFullDropsWithAnAlert)
     EXPECT_EQ(ring.spsc_reader_peek()[0], std::byte{2});
     ring.spsc_reader_release();
     EXPECT_TRUE(ring.spsc_reader_peek().empty());
-    EXPECT_EQ(receiver.receive(g_drop_buffer).status, ReceiveStatus::Nothing);
+    EXPECT_TRUE(receiver.receive(g_drop_buffer).empty());
 }
 
 TEST(IoLoop, StopWithNoTrafficReturnsNoAlert)

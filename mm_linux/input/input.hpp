@@ -6,15 +6,15 @@
  * calls recvfrom(), which copies one packet from the kernel into a buffer the
  * caller owns (userspace memory), and returns a span {pointer, length} over the
  * bytes that were written. The socket never owns packet memory: whoever calls
- * receive() decides where packets land. Today that is a single buffer from main;
- * later it will be a slot in the ring buffer, and the AF_XDP path will hand back
+ * receive() decides where packets land. The IO_THREAD (input/io_loop) passes a ring
+ * frame, or its drop buffer when the ring is full; the AF_XDP path will hand back
  * spans into its UMEM instead of copying.
  *
  *   sender --UDP--> NIC --> kernel socket buffer (SO_RCVBUF)
  *                                   |
  *                                   |  recvfrom(): copy kernel -> user
  *                                   v
- *                         caller's buffer [ 2048 bytes ]
+ *                         caller's buffer [ ring frame | drop buffer ]
  *                                   |
  *                                   v
  *                   span<const byte>{ buffer.data(), n }
