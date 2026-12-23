@@ -1,8 +1,8 @@
 /*
  * itch_test: hand-built MoldUDP64 packets and ITCH messages.
  *
- * Builders write big-endian bytes exactly as they appear on the wire, so each
- * test reads like the spec: header fields, then body fields in order.
+ * Builders (tests/itch_packets.hpp) write big-endian bytes exactly as they appear on the
+ * wire, so each test reads like the spec: header fields, then body fields in order.
  *
  *   message('A', locate, ts) + be64(ref) + 'B' + be32(shares) + stock + be32(price)
  *        |
@@ -14,6 +14,7 @@
  *   message is skipped). PacketToBook: a Market trading locate 7, checked through its Book.
  */
 #include "itch/itch.hpp"
+#include "itch_packets.hpp"
 
 #include "book/market.hpp"
 #include "memory/memory.hpp"
@@ -27,11 +28,10 @@
 #include <vector>
 
 using namespace mm::itch;
+using namespace mm::test;
 
 namespace
 {
-using Bytes = std::vector<std::byte>;
-
 alignas(mm::kCacheLine) std::byte g_memory[1 << 20];
 
 constexpr std::uint16_t LOCATE = 7;
@@ -57,122 +57,6 @@ bool parse(std::span<const std::byte> packet)
 {
     TestMarket nothing_traded{std::span<const mm::book::StockConfig>{}};
     return process_packet(packet, nothing_traded.market);
-}
-
-void put_be(Bytes& out, std::uint64_t value, std::size_t width)
-{
-    for (std::size_t i = 0; i < width; ++i)
-    {
-        out.push_back(static_cast<std::byte>(value >> (8 * (width - 1 - i))));
-    }
-}
-
-void put_char(Bytes& out, char c)
-{
-    out.push_back(static_cast<std::byte>(c));
-}
-
-void put_text(Bytes& out, std::string_view text, std::size_t width)
-{
-    for (std::size_t i = 0; i < width; ++i)
-    {
-        put_char(out, i < text.size() ? text[i] : ' ');
-    }
-}
-
-Bytes message(char type, std::uint16_t locate, std::uint64_t timestamp)
-{
-    Bytes out;
-    put_char(out, type);
-    put_be(out, locate, 2);
-    put_be(out, 0, 2);
-    put_be(out, timestamp, 6);
-    return out;
-}
-
-Bytes add_order(std::uint64_t ref, char side, std::uint32_t shares, std::uint32_t price)
-{
-    Bytes out = message('A', 7, 34'200'000'000'000);
-    put_be(out, ref, 8);
-    put_char(out, side);
-    put_be(out, shares, 4);
-    put_text(out, "AAPL", 8);
-    put_be(out, price, 4);
-    return out;
-}
-
-Bytes order_delete(std::uint64_t ref)
-{
-    Bytes out = message('D', 7, 1);
-    put_be(out, ref, 8);
-    return out;
-}
-
-Bytes add_order_with_mpid(std::uint64_t ref, char side, std::uint32_t shares, std::uint32_t price)
-{
-    Bytes out = add_order(ref, side, shares, price);
-    out[0]    = static_cast<std::byte>('F');
-    put_text(out, "GSCO", 4);
-    return out;
-}
-
-Bytes order_executed(std::uint64_t ref, std::uint32_t shares)
-{
-    Bytes out = message('E', 7, 1);
-    put_be(out, ref, 8);
-    put_be(out, shares, 4);
-    put_be(out, 555, 8);
-    return out;
-}
-
-Bytes order_executed_with_price(std::uint64_t ref, std::uint32_t shares, std::uint32_t price)
-{
-    Bytes out = message('C', 7, 1);
-    put_be(out, ref, 8);
-    put_be(out, shares, 4);
-    put_be(out, 556, 8);
-    put_char(out, 'Y');
-    put_be(out, price, 4);
-    return out;
-}
-
-Bytes order_cancel(std::uint64_t ref, std::uint32_t shares)
-{
-    Bytes out = message('X', 7, 1);
-    put_be(out, ref, 8);
-    put_be(out, shares, 4);
-    return out;
-}
-
-Bytes order_replace(std::uint64_t old_ref, std::uint64_t new_ref, std::uint32_t shares, std::uint32_t price)
-{
-    Bytes out = message('U', 7, 1);
-    put_be(out, old_ref, 8);
-    put_be(out, new_ref, 8);
-    put_be(out, shares, 4);
-    put_be(out, price, 4);
-    return out;
-}
-
-Bytes at_locate(Bytes m, std::uint16_t locate)
-{
-    m[1] = static_cast<std::byte>(locate >> 8);
-    m[2] = static_cast<std::byte>(locate & 0xFF);
-    return m;
-}
-
-Bytes mold_packet(std::uint64_t seq, const std::vector<Bytes>& messages)
-{
-    Bytes out;
-    put_text(out, "SESSION001", 10);
-    put_be(out, seq, 8);
-    put_be(out, messages.size(), 2);
-    for (const Bytes& m : messages)
-    {
-        put_be(out, m.size(), 2);
-        out.insert(out.end(), m.begin(), m.end());
-    }
-    return out;
 }
 } // namespace
 

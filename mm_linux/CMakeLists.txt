@@ -37,8 +37,9 @@ if(MM_CACHE_LINE)
     add_compile_definitions(MM_CACHE_LINE=${MM_CACHE_LINE})
 endif()
 
-add_library(input input/input.cpp)
+add_library(input input/input.cpp input/io_loop.cpp)
 target_include_directories(input PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(input PUBLIC ring)
 
 add_library(itch itch/itch.cpp)
 target_include_directories(itch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -59,8 +60,16 @@ add_library(platform platform/thread.cpp)
 target_include_directories(platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(platform PUBLIC Threads::Threads)
 
+add_library(hot hot/hot_loop.cpp)
+target_include_directories(hot PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(hot PUBLIC ring itch)
+
+add_library(pipeline pipeline/pipeline.cpp)
+target_include_directories(pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(pipeline PUBLIC hot input platform)
+
 add_executable(mm main/main.cpp)
-target_link_libraries(mm PRIVATE book input itch memory ring platform)
+target_link_libraries(mm PRIVATE book input memory pipeline platform ring)
 target_link_options(mm PRIVATE -Wl,-z,now)
 
 enable_testing()
@@ -94,3 +103,11 @@ gtest_discover_tests(order_map_test)
 add_executable(market_test tests/market_test.cpp)
 target_link_libraries(market_test PRIVATE book GTest::gtest_main)
 gtest_discover_tests(market_test)
+
+add_executable(input_test tests/input_test.cpp)
+target_link_libraries(input_test PRIVATE input Threads::Threads GTest::gtest_main)
+gtest_discover_tests(input_test)
+
+add_executable(pipeline_test tests/pipeline_test.cpp)
+target_link_libraries(pipeline_test PRIVATE pipeline Threads::Threads GTest::gtest_main)
+gtest_discover_tests(pipeline_test)

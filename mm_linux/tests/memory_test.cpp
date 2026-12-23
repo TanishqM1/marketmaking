@@ -6,6 +6,7 @@
  *   more pages than reserved  ->  system_error (the "reserve them" hint)
  *   HugepageAllocator         ->  pieces back to back; not whole cache lines / misaligned region -> invalid_argument;
  *                                out of room -> length_error
+ *   check_hugepage_region     ->  passes on a HugePageRegion; throws on a plain array, or on part of the region
  *
  * Needs one free 1 GB page (setup reserves two: one for mm, one for tests).
  * The lock test is skipped under AddressSanitizer: ASan reserves terabytes of
@@ -105,6 +106,24 @@ TEST(HugepageAllocator, OutOfRoomThrows)
     EXPECT_EQ(allocator.allocate_memory(sizeof(g_plain)).size(), sizeof(g_plain));
     EXPECT_EQ(allocator.remaining(), 0u);
     EXPECT_THROW((void)allocator.allocate_memory(mm::kCacheLine), std::length_error);
+}
+
+TEST(CheckHugepageRegion, PassesOnAHugePageRegion)
+{
+    HugePageRegion region{ONE_GB};
+    EXPECT_NO_THROW(check_hugepage_region(region.bytes()));
+}
+
+TEST(CheckHugepageRegion, PlainMemoryThrows)
+{
+    EXPECT_THROW(check_hugepage_region(g_plain), std::runtime_error);
+}
+
+TEST(CheckHugepageRegion, PartOfTheRegionThrows)
+{
+    HugePageRegion region{ONE_GB};
+    EXPECT_THROW(check_hugepage_region(region.bytes().first(ONE_GB / 2)), std::runtime_error);
+    EXPECT_THROW(check_hugepage_region(region.bytes().subspan(mm::kCacheLine)), std::runtime_error);
 }
 
 #if !defined(MM_ASAN)
