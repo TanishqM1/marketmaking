@@ -126,7 +126,6 @@ struct BestLevel
 class PriceToLevel
 {
   public:
-    PriceToLevel() = default;
     explicit PriceToLevel(std::uint32_t tick);
     // fetch price -> level (index) in the ladder.
     [[nodiscard]] std::uint32_t index(std::uint32_t x) const noexcept
@@ -232,9 +231,9 @@ class alignas(kCacheLine) Book
         remove_order_at(slot);
     }
 
-    // 1) find {ref, slot} in ordermap, parse side from order record
+    // 1) find {ref, slot} in ordermap, parse side from order record, erase the old ref from the map
     // 2) add the new order to all three data structures (map, record, level)
-    // 3) erase old order, remove from (record + levels)
+    // 3) remove the old order from (record + levels)
     void replace(const ReplaceOrder& order) noexcept
     {
         OrderMapEntry* found = m_order_map.find(order.old_ref);
@@ -279,6 +278,9 @@ class alignas(kCacheLine) Book
     [[nodiscard]] std::size_t       order_count() const noexcept { return m_order_map.size(); }
 
   private:
+    struct Layout;
+    [[nodiscard]] static Layout layout_of(const StockConfig& stock);
+    Book(std::span<std::byte> memory, const StockConfig& stock, const Layout& layout);
 
     [[nodiscard]] static std::size_t side_index(Side side) noexcept { return static_cast<std::size_t>(side); } // 0 or 1
 
@@ -496,7 +498,7 @@ class alignas(kCacheLine) Book
         return {.price = level_price(index), .qty = level.qty, .count = level.count};
     }
 
-    OrderMap                      m_order_map{};  // map of all {ref, slot} for orders.
+    OrderMap                      m_order_map;  // map of all {ref, slot} for orders.
     OrderRecordEntry*             m_order_records{nullptr}; // ptr to start of map of order records (actual data of all orders).
     std::array<Level*, 2>         m_levels{}; // m_levels[0] and m_levels[1] are pointers to the start of the buy/sell ladders respectively.
     std::array<std::uint64_t*, 2> m_nonempty_levels{}; // same as above, bitarray marking empty/nonempty levels;
@@ -504,7 +506,7 @@ class alignas(kCacheLine) Book
     std::uint32_t                 m_next_free_record_slot{NO_SLOT}; // head of linked list storing free slot indicies.
     std::uint32_t                 m_level_zero_price{0}; // constant denoting the price at the FIRST index of our array. this tells us the price range we support!
     std::uint32_t                 m_bitmap_words{0}; // # of "words" in bitmap. (word = 64 bits).
-    PriceToLevel                  m_price_to_level{}; // helper class that conversts prices to the level they belong to. must be unique per class!
+    PriceToLevel                  m_price_to_level; // helper class that conversts prices to the level they belong to. must be unique per class!
 };
 } // namespace mm::book
 
